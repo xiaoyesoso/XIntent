@@ -12,16 +12,7 @@ XIntent 是一个 Agent 意图框架，提供**统一主接口** `POST /agent/in
 
 ![XIntent Agent 对话 Demo](docs/20260813211217.jpg)
 
-```
-                                POST /agent/intent（主接口）
-                                         │
-                                         ▼
-用户输入 ──► [输入规范化] ──► [意图识别] ──► { intent, slots, constraints }
-              （内部）         （三层瀑布）        统一响应
-                                         │
-                                         ▼
-                              Prompt/Spec 加载 -> ReAct/TAO 循环 -> 输出
-```
+![XIntent 整体架构](docs/arch_overview.png)
 
 ## 架构
 
@@ -40,6 +31,8 @@ XIntent 是一个 Agent 意图框架，提供**统一主接口** `POST /agent/in
 - **pre-normalization**（意图识别之前）：指代消解、省略补全、病句修正、术语标准化、结构化输出、完整性校验
 - **deep-normalization**（ReAct 循环中）：判断词量化、外部事实消解、依赖 Observation 回溯的消解
 
+![两阶段规范化流水线](docs/arch_two_stage.png)
+
 ### 模块二：意图识别（三层瀑布式）
 
 - **Layer 1 - 代码层**：页面引导 + 关键字/正则 + 规则引擎。零 LLM 调用，< 10ms。返回首个匹配或升级。
@@ -47,8 +40,12 @@ XIntent 是一个 Agent 意图框架，提供**统一主接口** `POST /agent/in
 - **Layer 3 - 深度 LLM**：深度推理模型，处理五类复杂场景 — 复杂表达、跨轮上下文、意图切换、多意图分解、隐式信息补全。
 - **Slot Filling**：参数抽取、硬/软约束分离、跨轮累积（latest-wins + 冲突检测）。
 - **拒识 / 澄清**：不支持意图 → 拒识并说明原因；不清晰意图 → 澄清提问；下一轮隐式失败信号检测。
-- **准确率提升（D17-D24，全部可选，默认关闭）**：检索式候选收窄（D17）、动态 few-shot 注入（D18）、意图正交性检查（D19）、真正的多意图分解（D20）、向量匹配兜底（D21）、意图复用与回滚（D22）、多识别器仲裁（D23）、微调集成点（D24）。详见[技术原理](docs/TECHNICAL_PRINCIPLES.zh-CN.md)。
-- **面试洞察（D26-D31，全部默认开启 -- 叠加式增强）**：证据分级（verified/provisional，D26）、sub_tasks 与 independent_intents 边界（D27）、五因子路由仲裁（D28）、扩展评估指标与线上反馈闭环（D29）、v0/v1/v2 方案演进方法论（D30）、10 字段结构化输出协议作为规范化到意图识别的交接契约（D31）。详见[技术原理](docs/TECHNICAL_PRINCIPLES.zh-CN.md)。
+- **准确率提升（D17-D24，全部可选，默认关闭）**：检索式候选收窄（D17）、动态 few-shot 注入（D18）、意图正交性检查（D19）、真正的多意图分解（D20）、向量匹配兜底（D21）、意图复用与回滚（D22）、多识别器仲裁（D23）、微调集成点（D24）。详见[技术原理](docs/TECHNICAL_PRINCIPLES.md)。
+- **深度迭代（D26-D31，全部默认开启 -- 叠加式增强）**：证据分级（verified/provisional，D26）、sub_tasks 与 independent_intents 边界（D27）、五因子路由仲裁（D28）、扩展评估指标与线上反馈闭环（D29）、v0/v1/v2 方案演进方法论（D30）、10 字段结构化输出协议作为规范化到意图识别的交接契约（D31）。详见[技术原理](docs/TECHNICAL_PRINCIPLES.md)。
+
+![三层瀑布式架构](docs/arch_waterfall.png)
+
+![置信度路由与五因子仲裁](docs/arch_confidence_routing.png)
 
 ## 安装
 
@@ -270,7 +267,7 @@ pytest
 ## 文档
 
 - [HTTP API 接口文档](docs/API.zh-CN.md) - REST API 接口、请求/响应格式、代码调用示例
-- [技术原理文档](docs/TECHNICAL_PRINCIPLES.zh-CN.md) - 设计思想、语言学基础、三层瀑布式架构
+- [技术原理文档](docs/TECHNICAL_PRINCIPLES.md) - 设计思想、语言学基础、三层瀑布式架构
 - [AGENTS.md](AGENTS.md) - AI Agent 协作指南
 
 ## 项目结构
