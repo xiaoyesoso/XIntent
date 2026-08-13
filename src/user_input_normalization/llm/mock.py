@@ -59,6 +59,28 @@ class MockLLMClient(LLMClient):
         """Call log (for testing)."""
         return self._call_log
 
+    def chat_stream(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        temperature: float = 0.1,
+        max_tokens: int = 2000,
+        response_format: dict[str, Any] | None = None,
+    ):
+        """Tokenized streaming: resolve the full reply via ``chat`` then yield it in small chunks."""
+        full = self.chat(
+            system_prompt,
+            user_prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format=response_format,
+        )
+        # Yield in 4-char slices to simulate token streaming without real API.
+        step = 4
+        for i in range(0, len(full), step):
+            yield full[i : i + step]
+
     @staticmethod
     def _default_response(user_prompt: str) -> str:
         """Default simulated response: attempts to extract info from input to generate a basic normalization result."""

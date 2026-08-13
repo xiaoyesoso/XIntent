@@ -72,10 +72,18 @@ class ConstraintExtractor:
     def __init__(self, llm_client: LLMClient | None = None) -> None:
         self._llm = llm_client
 
+    # Keywords that signal possible constraints; if none present and regex found
+    # nothing, the LLM call is skipped (it would just confirm "no constraints").
+    _CONSTRAINT_KEYWORDS = (
+        "不超过", "必须", "不要", "不能", "最好", "优先", "更好",
+        "最多", "最少", "至少", "以上", "以下", "尽量", "首选",
+    )
+
     def extract(self, text: str) -> list[Constraint]:
         """Extract all constraints from text.
 
         Uses regex patterns first (fast), then LLM if available (comprehensive).
+        Skips LLM when regex finds nothing and no constraint keywords are present.
         """
         constraints: list[Constraint] = []
 
@@ -88,8 +96,14 @@ class ConstraintExtractor:
             for match in re.finditer(pattern, text):
                 constraints.append(builder(match))
 
-        # If LLM available, use it for comprehensive extraction
-        if self._llm:
+        # If LLM available, use it for comprehensive extraction — but only when
+        # regex already found something or constraint keywords are present.
+        # For inputs like "我要退款" (no constraints at all), the LLM call would
+        # waste several seconds just to return an empty list.
+        if self._llm and (
+            constraints
+            or any(kw in text for kw in self._CONSTRAINT_KEYWORDS)
+        ):
             llm_constraints = self._extract_with_llm(text)
             # Merge: LLM results may catch what regex missed
             existing_exprs = {c.expression for c in constraints}

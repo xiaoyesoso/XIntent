@@ -51,6 +51,10 @@ ENV/
 htmlcov/
 .tox/
 
+# Node (sharp for SVG->PNG conversion, not part of runtime)
+node_modules/
+package-lock.json
+
 # OS
 .DS_Store
 Thumbs.db

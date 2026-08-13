@@ -416,6 +416,6 @@ The response has the intent recognition result at the top level, the normalizati
 
 ## Documentation
 
-- [README.md](README.md) / [README.zh-CN.md](README.zh-CN.md) - Setup, Docker, API endpoints
+- [README.md](README.md) / [README.en.md](README.en.md) - Setup, Docker, API endpoints
 - [docs/API.md](docs/API.md) / [docs/API.zh-CN.md](docs/API.zh-CN.md) - HTTP API call documentation
 - [docs/TECHNICAL_PRINCIPLES.md](docs/TECHNICAL_PRINCIPLES.md) / [docs/TECHNICAL_PRINCIPLES.zh-CN.md](docs/TECHNICAL_PRINCIPLES.zh-CN.md) - Technical principles with implementation references

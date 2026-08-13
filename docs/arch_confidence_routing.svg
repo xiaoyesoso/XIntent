@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 760" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <defs>
+    <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4ade80"/>
+    </marker>
+    <marker id="ay" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#fbbf24"/>
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#f87171"/>
+    </marker>
+    <marker id="aw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
+    </marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </linearGradient>
+    <filter id="sh" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="4" stdDeviation="10" flood-color="#000" flood-opacity="0.5"/>
+    </filter>
+  </defs>
+
+  <rect width="1100" height="760" fill="url(#bg)" rx="16"/>
+
+  <!-- Title -->
+  <text x="550" y="44" text-anchor="middle" fill="#f1f5f9" font-size="22" font-weight="700">置信度路由与五因子仲裁</text>
+  <text x="550" y="68" text-anchor="middle" fill="#64748b" font-size="13">置信度是信号，不是概率 · 别只信大模型自己说的</text>
+
+  <!-- ===== L2 Input Box ===== -->
+  <g filter="url(#sh)">
+    <rect x="375" y="90" width="350" height="68" rx="14" fill="#1e293b" stroke="#3b82f6" stroke-width="2"/>
+    <text x="550" y="119" text-anchor="middle" fill="#dbeafe" font-size="15" font-weight="600">L2 多信号融合置信度</text>
+    <text x="550" y="143" text-anchor="middle" fill="#94a3b8" font-size="11">LLM 置信度 0.5 · 规则命中 0.2 · 向量相似度 0.2 · 历史准确率 0.1</text>
+  </g>
+
+  <!-- Trunk down to branch point -->
+  <line x1="550" y1="158" x2="550" y2="195" stroke="#475569" stroke-width="2"/>
+  <circle cx="550" cy="200" r="5" fill="#94a3b8"/>
+
+  <!-- ===== Three routing branches ===== -->
+
+  <!-- Left: Accept >= 0.85 -->
+  <path d="M 550 200 L 190 200 L 190 250" stroke="#4ade80" stroke-width="2.5" fill="none" marker-end="url(#ag)"/>
+  <g filter="url(#sh)">
+    <rect x="50" y="250" width="280" height="86" rx="12" fill="#052e16" stroke="#4ade80" stroke-width="2.5"/>
+    <text x="190" y="284" text-anchor="middle" fill="#4ade80" font-size="24" font-weight="800">≥ 0.85</text>
+    <text x="190" y="308" text-anchor="middle" fill="#bbf7d0" font-size="15" font-weight="600">直接接受</text>
+    <text x="190" y="326" text-anchor="middle" fill="#22c55e" font-size="11">进入槽位填充，无需多问</text>
+  </g>
+
+  <!-- Right: Escalate < 0.6 -->
+  <path d="M 550 200 L 910 200 L 910 250" stroke="#f87171" stroke-width="2.5" fill="none" marker-end="url(#ar)"/>
+  <g filter="url(#sh)">
+    <rect x="770" y="250" width="280" height="86" rx="12" fill="#2d0a0a" stroke="#f87171" stroke-width="2.5"/>
+    <text x="910" y="284" text-anchor="middle" fill="#f87171" font-size="24" font-weight="800">&lt; 0.6</text>
+    <text x="910" y="308" text-anchor="middle" fill="#fecaca" font-size="15" font-weight="600">升级 L3 深度推理</text>
+    <text x="910" y="326" text-anchor="middle" fill="#ef4444" font-size="11">复杂表达、跨轮依赖、多意图</text>
+  </g>
+
+  <!-- Middle down: Five-factor arbitration -->
+  <line x1="550" y1="200" x2="550" y2="370" stroke="#fbbf24" stroke-width="2.5" marker-end="url(#ay)"/>
+
+  <!-- ===== Five-factor card ===== -->
+  <g filter="url(#sh)">
+    <!-- Card background -->
+    <rect x="220" y="370" width="660" height="248" rx="14" fill="#1c1917" stroke="#fbbf24" stroke-width="2"/>
+    <!-- Header bar -->
+    <rect x="220" y="370" width="660" height="52" rx="14" fill="#292524"/>
+    <rect x="220" y="400" width="660" height="22" fill="#292524"/>
+    <text x="550" y="402" text-anchor="middle" fill="#fbbf24" font-size="17" font-weight="800">0.6 ~ 0.85 模糊区间 · 五因子仲裁</text>
+    <text x="550" y="428" text-anchor="middle" fill="#a8a29e" font-size="11">严格优先级顺序 · 第一个失败因子决定最终结果</text>
+
+    <!-- Factor 1 -->
+    <circle cx="258" cy="460" r="13" fill="#fbbf24"/>
+    <text x="258" y="465" text-anchor="middle" fill="#1c1917" font-size="12" font-weight="800">1</text>
+    <text x="286" y="464" fill="#fef3c7" font-size="13" font-weight="600">规则校验</text>
+    <text x="850" y="464" text-anchor="end" fill="#78716c" font-size="11">关键字/正则命中 → 微调置信度 ±0.05</text>
+
+    <line x1="245" y1="482" x2="855" y2="482" stroke="#292524" stroke-width="1"/>
+
+    <!-- Factor 2 -->
+    <circle cx="258" cy="498" r="13" fill="#f87171"/>
+    <text x="258" y="503" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">2</text>
+    <text x="286" y="502" fill="#fef3c7" font-size="13" font-weight="600">槽位完整性</text>
+    <text x="850" y="502" text-anchor="end" fill="#fca5a5" font-size="11">必填槽位缺失 → 澄清（用户可以补）</text>
+
+    <line x1="245" y1="520" x2="855" y2="520" stroke="#292524" stroke-width="1"/>
+
+    <!-- Factor 3 -->
+    <circle cx="258" cy="536" r="13" fill="#f87171"/>
+    <text x="258" y="541" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">3</text>
+    <text x="286" y="540" fill="#fef3c7" font-size="13" font-weight="600">硬约束风险</text>
+    <text x="850" y="540" text-anchor="end" fill="#fca5a5" font-size="11">高风险意图 + 暂定证据 → 澄清</text>
+
+    <line x1="245" y1="558" x2="855" y2="558" stroke="#292524" stroke-width="1"/>
+
+    <!-- Factor 4 -->
+    <circle cx="258" cy="574" r="13" fill="#fbbf24"/>
+    <text x="258" y="579" text-anchor="middle" fill="#1c1917" font-size="12" font-weight="800">4</text>
+    <text x="286" y="578" fill="#fef3c7" font-size="13" font-weight="600">候选间距</text>
+    <text x="850" y="578" text-anchor="end" fill="#fde68a" font-size="11">Top1 - Top2 &lt; 0.1 → 升级 L3</text>
+
+    <line x1="245" y1="596" x2="855" y2="596" stroke="#292524" stroke-width="1"/>
+
+    <!-- Factor 5 -->
+    <circle cx="258" cy="612" r="13" fill="#f87171"/>
+    <text x="258" y="617" text-anchor="middle" fill="#fff" font-size="12" font-weight="800">5</text>
+    <text x="286" y="616" fill="#fef3c7" font-size="13" font-weight="600">置信度 × 历史准确率</text>
+    <text x="850" y="616" text-anchor="end" fill="#fca5a5" font-size="11">历史错误率高 + 置信度不够 → 澄清</text>
+  </g>
+
+  <!-- ===== Three outcomes (below the card, with enough gap) ===== -->
+  <!-- Spacer: card ends at y=618, outcomes start at y=670 -->
+
+  <!-- Left outcome: Accept -->
+  <path d="M 310 618 C 310 640, 170 640, 170 640 L 170 670" stroke="#4ade80" stroke-width="2" fill="none" stroke-dasharray="5,3" marker-end="url(#ag)"/>
+  <g>
+    <rect x="25" y="670" width="290" height="52" rx="10" fill="#052e16" stroke="#4ade80" stroke-width="1.5"/>
+    <text x="170" y="693" text-anchor="middle" fill="#bbf7d0" font-size="13" font-weight="700">✓ 通过仲裁，接受结果</text>
+    <text x="170" y="712" text-anchor="middle" fill="#4ade80" font-size="10.5">进入槽位填充</text>
+  </g>
+
+  <!-- Middle outcome: Clarify -->
+  <line x1="550" y1="618" x2="550" y2="670" stroke="#f87171" stroke-width="2" marker-end="url(#ar)"/>
+  <g>
+    <rect x="405" y="670" width="290" height="52" rx="10" fill="#2d0a0a" stroke="#f87171" stroke-width="1.5"/>
+    <text x="550" y="693" text-anchor="middle" fill="#fecaca" font-size="13" font-weight="700">? 触发澄清，询问用户</text>
+    <text x="550" y="712" text-anchor="middle" fill="#f87171" font-size="10.5">因子 2 / 3 / 5 失败时触发</text>
+  </g>
+
+  <!-- Right outcome: Escalate -->
+  <path d="M 790 618 C 790 640, 930 640, 930 640 L 930 670" stroke="#fbbf24" stroke-width="2" fill="none" stroke-dasharray="5,3" marker-end="url(#ay)"/>
+  <g>
+    <rect x="785" y="670" width="290" height="52" rx="10" fill="#1c1917" stroke="#fbbf24" stroke-width="1.5"/>
+    <text x="930" y="693" text-anchor="middle" fill="#fef3c7" font-size="13" font-weight="700">↑ 升级 L3 深度推理</text>
+    <text x="930" y="712" text-anchor="middle" fill="#fbbf24" font-size="10.5">因子 4 失败或候选过于接近</text>
+  </g>
+
+</svg>

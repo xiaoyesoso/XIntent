@@ -1,1122 +1,419 @@
-# Agent Can't Understand Humans? I Split This Problem Into Two Modules
+# 【XIntent框架】Agent 听不懂人话？我给大模型加了「两道翻译」
 
-> [中文技术原理文档](https://github.com/xiaoyesoso/XIntent/blob/main/docs/TECHNICAL_PRINCIPLES.zh-CN.md)
->
-> Related: [HTTP API Reference](https://github.com/xiaoyesoso/XIntent/blob/main/docs/API.md) | [README](https://github.com/xiaoyesoso/XIntent/blob/main/README.md)
+你跟 Agent 说「那个第二个再便宜点的帮我看看」，Agent 直接懵了。
 
-You tell your Agent, 「show me the second one, something cheaper.」 The Agent freezes.
+哪个？第二个什么？再便宜点是多便宜？
 
-Which one? The second what? How much cheaper?
+这种对话每天都在发生。用户觉得自己的表达很清楚，Agent 却像在听天书。不是 Agent 蠢，是自然语言天生就充满了指代、省略、口语和主观判断，而大模型直接处理这些原始输入，就像让一个刚到中国的外国人去理解「那个」「这玩意儿」「性价比高的」一样，每个字都认识，连起来完全不知道在说什么。
 
-This conversation happens every day. The user thinks they're being perfectly clear. The Agent feels like it's listening to a foreign language. And honestly, it's not the Agent's fault. Natural language is packed with pronouns, omissions, slang, and subjective judgments. Feeding raw user input directly into an LLM is like dropping a tourist who just arrived in Beijing into a conversation full of 「那个」「这玩意儿」「性价比高的」. Every word is recognizable, but the meaning is completely lost.
+我花了很长时间研究这个问题，最后发现，**这其实不是一个问题，是两个**。
 
-I spent a long time on this problem, and **eventually realized it's actually two problems**.
+第一个问题，Agent 听不懂用户在说什么。用户说「第二个」，Agent 不知道第二个是啥。用户说「再便宜点」，Agent 不知道便宜多少。这是输入规范化的问题，得在意图识别之前先把用户的输入收拾干净。
 
-The first problem, the Agent doesn't understand what the user is saying. The user says 「the second one,」 and the Agent has no idea what that refers to. The user says 「something cheaper,」 and the Agent doesn't know how much cheaper. This is an input normalization problem. You need to clean up the user's input before intent recognition even runs.
+第二个问题，Agent 不知道用户想干什么。哪怕输入已经清晰了，「帮我推荐一款手机」到底是推荐意图还是搜索意图？要不要调用工具？需要哪些参数？这是意图识别的问题，而且单次大模型调用既不够快也不够稳。
 
-The second problem, the Agent doesn't know what the user wants to do. Even if the input is clean, is 「help me pick a phone」 a recommendation intent or a search intent? Should it call a tool? What parameters does it need? This is an intent recognition problem, and a single LLM call is neither fast enough nor reliable enough to handle it.
+XIntent 框架就是围绕这两个问题设计的。两个模块，各管一段。输入规范化在意图识别之前运行，把口语化的、模糊的、依赖上下文的用户输入转化为结构化的、机器能消费的文本。三层瀑布式意图识别再拿着这个干净的输入，从最便宜的代码层开始，逐层升级到轻量 LLM，最后才是深度 LLM，在成本、速度和准确率之间找到那个平衡点。
 
-XIntent is designed around these two problems. Two modules, each handling one. Input normalization runs before intent recognition, transforming casual, ambiguous, context-dependent user input into structured, machine-consumable text. The three-layer waterfall intent recognition then takes that clean input and starts from the cheapest code layer, escalating to a lightweight LLM, and only reaching the deep LLM when truly needed, balancing cost, speed, and accuracy.
+项目开源在 GitHub，地址是 https://github.com/xiaoyesoso/XIntent ，所有代码、测试、文档都可以直接去看。
 
-The project is open source on GitHub at https://github.com/xiaoyesoso/XIntent . All code, tests, and documentation are available there.
+后来在生产环境中又踩了很多坑，加了一批可选的准确率提升机制，每个针对一类特定失败模式。再后来跟同行交流、复盘、被质疑，别人的问题反过来又帮我们发现了很多设计盲点，于是又有了六个深度迭代的增强。
 
-Later, production usage revealed more edge cases, so we added a set of optional accuracy improvement mechanisms, each targeting a specific failure mode. Then we took the system to job interviews, and the interviewers' questions helped us discover blind spots we'd never noticed, leading to six enhancements born from real interview feedback.
+这篇文章就是把这些设计过程从头到尾聊一遍。不是参考手册，是一个把系统从零到一搭起来的人，坐在你对面，跟你聊他为什么这么设计，中间踩了什么坑，哪些地方让他自己都觉得有点得意。
 
-This article walks through the entire design process. Not a reference manual, but a conversation with someone who built this system from scratch, sitting across from you, talking about why each decision was made, what pitfalls were hit, and which parts they're genuinely proud of.
+启动服务后浏览器打开 Demo 页面就能看到 Agent 对话界面，逐层流式展示意图识别进展与 Agent 回复。
 
-For each principle, the **service interfaces** and **code implementations** are marked.
+![XIntent Agent 对话 Demo](20260813211217.jpg)
 
----
-
-## Problem Background: Why Agents Can't Understand User Input
-
-### The Real-World Challenge
-
-Here's something I've noticed building Agents. In real-world scenarios, user input is highly casual, just like everyday speech. Users produce broken sentences, inversions, pronouns, abbreviations, and even slang. This is not a user problem. It's the fundamental nature of natural language. **Natural language is redundant, ambiguous, and context-dependent**.
-
-Traditional software constrains user input through UI, forms, dropdowns, validation rules. Agents, however, directly receive natural language text. They lose the input normalization protection that the UI layer provides. This leads to several problems that anyone who has built an Agent will recognize.
-
-- **Intent recognition failure** happens when missing subjects cause intent drift. 「市场占有率多少？」, whose market share?
-- **Context breakdown** happens when cross-turn anaphora cannot be resolved. What does 「第二个」 in turn 3 refer to?
-- **Parameter drift** happens when unquantified adjectives cause uncontrolled tool call parameters. 「性价比」 interpreted as 「cheap」.
-- **Fact fabrication** happens when LLM hallucinations invent non-existent information.
-
-### The Requirements Analysis Analogy
-
-Think of user input normalization as the Agent equivalent of requirements analysis in traditional software engineering. In traditional SE, requirements analysis is the foundation for all subsequent design, development, and testing. In Agents, input normalization is the foundation for intent recognition, tool calling, and final output. **If the input isn't normalized, everything downstream is wasted effort**.
-
-### Implementation
-
-The entire framework is exposed as a service through `POST /normalize`. The user passes raw text, and the service returns a structured normalization result.
-
-```bash
-curl -X POST http://localhost:8000/normalize \
-  -H "Content-Type: application/json" \
-  -d '{"raw_input": "第二个适合生产吗？", "session_id": "s1", "user_id": "u1", "turn": 2}'
-```
-
-- The service entry is `POST /normalize` (see [API Reference](https://github.com/xiaoyesoso/XIntent/blob/main/docs/API.md#3-post-normalize--user-input-normalization))
-- The orchestrator is `NormalizationPipeline` in `src/user_input_normalization/pipeline.py`
-- To start the server, run `python -m user_input_normalization.server` from `src/user_input_normalization/server.py`
+![XIntent 整体架构](arch_overview.png)
 
 ---
 
-## Linguistic Foundations of the Six Input Problem Categories
+## 为什么 Agent 总是听不懂你在说什么
 
-The framework categorizes user input problems into six types, each with corresponding linguistic and cognitive science foundations. Let me walk you through them.
+你想想看，我们平时怎么说话的。
 
-### Anaphora
+病句，倒装，代词，缩写，甚至各种行业黑话，张口就来。这不是谁的表达能力有问题，自然语言天生就是冗余的、模糊的、高度依赖上下文的。
 
-The linguistic basis here is Anaphora Resolution in pragmatics. Pronouns have no fixed meaning, their referents depend entirely on context.
+传统软件有 UI 兜着，表单、下拉框、校验规则，把用户的输入框得死死的。但 Agent 直接接收自然语言文本，这层保护没了。后果就是一连串的灾难。
 
-Typical manifestations include ordinal anaphora (「第二个适合生产吗？」), temporal anaphora (「刚才那个项目怎么包装？」), and attribute anaphora (「看樱花的那个地方」).
+意图识别失准，主语一缺意图就飘了，比如「市场占有率多少？」谁的市场占有率？
 
-The challenge is that resolution requires recalling historical dialogue details. Short-term memory fails across multi-turn, long time-span conversations.
+上下文断裂，跨轮指代消解不了，第 3 轮说的「第二个」到底指什么？
 
-### Missing (Ellipsis)
+参数漂移，形容词不量化，工具调用参数完全不可控，「性价比」直接被理解成「便宜」。
 
-The linguistic basis is that ellipsis is a common economy principle in natural language. Speakers omit parts that can be inferred from shared context.
+还有最离谱的，大模型幻觉，编造不存在的信息，一本正经地胡说八道。
 
-Typical manifestations include missing subject (「市场占有率多少？」), missing object (「帮我优化一下。」), and missing constraints (「推荐一条裤子。」).
+我有时候觉得，**用户输入规范化就是 Agent 时代的「需求分析」**。
 
-### Expression
-
-The linguistic basis is the fundamental difference between spoken and written language. Speech is linear, jumping, and self-correcting. Writing is structured and complete.
-
-Typical manifestations include disordered word order (「这个不太行，换个更像面试能讲的。」) and mid-stream correction (「不是，我说的是另一个。」).
-
-### Semantic
-
-The linguistic basis is Polysemy and Jargon in semantics. The same word has different meanings in different domains.
-
-Typical manifestations include abbreviations (RAG, CRM), slang (抓手、赋能、闭环、不够 P8), and synonyms (知识库 / 检索增强 / RAG).
-
-### Subjective
-
-The linguistic basis is Subjectivity and Appraisal Theory. Judgment word meanings depend on personal preferences, scenarios, and standards.
-
-Typical manifestations include 「哪个最有性价比？」 and 「再高级一点。」
-
-The challenge here is real. **Subjective judgment words must be converted to quantifiable parameters, otherwise tool calls are uncontrollable**. Many Agents handle this crudely. 「性价比高」 directly equals 「low price」, ignoring quality, performance, brand, and after-sales. That's a big problem.
-
-### External Fact
-
-The linguistic basis is expressions referring to external world states, whose truth values depend on real-time data.
-
-Typical manifestations include 「最近哪个框架更火？」 and 「现在最便宜的是哪个？」
-
-The challenge is that this cannot be completed in the pre-processing stage. It must rely on tool calls returning real-time data. Cannot be fabricated.
-
-### Implementation
-
-Classification results are returned via the `classification_tags` field of the API response, as an array with multi-label support.
-
-```json
-{
-  "classification_tags": ["指代问题", "主观判断问题"]
-}
-```
-
-- The API response field is `classification_tags` (see [API Reference - classification_tags possible values](https://github.com/xiaoyesoso/XIntent/blob/main/docs/API.md#classification_tags-possible-values))
-- The classifier is `InputClassifier` in `src/user_input_normalization/classification/classifier.py`
-- Classification rules live in `CLASSIFICATION_RULES` in `src/user_input_normalization/classification/rules.py`, with 82 semantic rules and 80 known terms
-- Routing logic sends `SUBJECTIVE`/`EXTERNAL_FACT` to the `deep` stage, others to the `pre` stage
+做过传统软件工程的朋友都知道，需求分析是后面所有设计、开发、测试的地基。**地基歪了，楼怎么盖都是歪的**。Agent 也一样，输入不规范，后面的意图识别、工具调用、最终输出，全白搭。
 
 ---
 
-## Two-Stage Pipeline Design Rationale
+## 用户输入的六种「病」，每种都有语言学根子
 
-### The Core Contradiction
+聊着聊着自然想到了一个问题，用户的输入到底乱在哪？
 
-Here's the tension at the heart of input normalization. Some problems, like 「第二个」 anaphora, can be solved immediately before intent recognition. Other problems, like 「现在最便宜的」 external facts, can only be solved after tool calls return real-time data.
+我们花了很多时间分析真实对话数据，最后发现所有的「乱」都可以归到六大类。有意思的是，每一类背后都有对应的语言学或认知科学理论撑着。这不是我们拍脑袋分的，是有根据的。
 
-If you do everything in pre-processing, cross-time anaphora and external facts cannot be handled. If you defer everything to the ReAct loop, simple anaphora also waits for tool calls, adding unnecessary latency.
+**指代问题**，语言学上这叫「指代消解」，语用学的经典课题。代词本身没有固定含义，它的指代对象全靠上下文。序号指代，「第二个适合生产吗？」时间指代，「刚才那个项目怎么包装？」属性指代，「看樱花的那个地方」。难点在哪？指代消解需要召回历史对话细节。跨多轮、跨很长时间的话，短期记忆早就失效了。
 
-**Neither extreme works**. You need a middle ground.
+**缺失问题**，省略句是自然语言里非常常见的经济性表达，说话者会省掉双方都能推断的部分。缺主语，「市场占有率多少？」缺宾语，「帮我优化一下。」缺约束，「推荐一条裤子。」人是听得懂的，机器不行。
 
-### Two-Stage Division of Labor
+**表达问题**，口语和书面语是两码事。口语是线性的、跳跃的、可以随时改口的。语序混乱，「这个不太行，换个更像样的。」临时改口，「不是，我说的是另一个。」你想想看，自己说话的时候是不是也这样？想到哪说到哪，中间还会自我纠正。但大模型处理这种输入就很痛苦。
 
-The solution is to split normalization into two stages with a clear division of labor.
+**词义问题**，语义学里的「一词多义」和「行业方言」。同一个词，换个领域意思完全不一样。缩写，RAG、CRM。黑话，抓手、赋能、闭环、不够 P8。同义词，知识库 / 检索增强 / RAG，三个词说的是一回事。
 
-```
-User Input -> [pre-normalization] -> Intent Recognition -> [deep-normalization] -> Output
-                ↑                                           ↑
-           Immediately solvable                      Needs context/tools
-```
+**主观判断问题**，主观性和评价理论，判断词的含义完全依赖个人偏好、场景和标准。「哪个最有性价比？」「再高级一点。」这里有意思了，主观判断词必须转化为可量化参数，否则工具调用就不可控。很多 Agent 处理得太粗暴，「性价比高」直接等于「价格低」，质量、性能、品牌、售后全忽略了。这能不出事吗？
 
-| Stage | Timing | Handles | Does NOT handle |
-|-------|--------|---------|-----------------|
-| pre | Before intent recognition | Anaphora, ellipsis, sentence correction, term standardization | Quantification needing tool returns, external facts |
-| deep | Inside ReAct loop | Adjective quantification, external fact resolution, Observation re-resolution | What's already done in pre |
+**外部事实问题**，指代外部世界状态的表达，真值依赖实时数据。「最近哪个框架更火？」「现在最便宜的是哪个？」这种没法在预处理阶段搞定，必须依赖工具调用返回实时数据。不能伪造，伪造就是幻觉。
 
-### Implementation
-
-The `observation` parameter of the API request controls whether to enter the deep stage, and the `stage_reached` field of the response indicates the actual stage reached.
-
-```bash
-# pre stage only (no observation)
-curl -X POST http://localhost:8000/normalize \
-  -d '{"raw_input": "第二个适合生产吗？", "session_id": "s1", "turn": 2}'
-# -> "stage_reached": "pre"
-
-# Trigger deep stage (with observation)
-curl -X POST http://localhost:8000/normalize \
-  -d '{"raw_input": "帮我推荐更有性价比的牛仔裤", "session_id": "s2", "turn": 1,
-       "observation": {"current_price": 200}}'
-# -> "stage_reached": "deep"
-```
-
-- The API request field is `observation`, optional, passing tool return data triggers the deep stage
-- The API response field is `stage_reached`, either `"pre"` or `"deep"`
-- The orchestrator is `NormalizationPipeline.process()` in `src/user_input_normalization/pipeline.py`
-- The pre stage lives in `PreNormalizer` in `src/user_input_normalization/pre_normalization/normalizer.py`
-- The deep stage lives in `DeepNormalizer` in `src/user_input_normalization/deep_normalization/normalizer.py`
+分类器跑完这六类标签之后，主观判断和外部事实会路由到 deep 阶段（需要工具返回数据后处理），其余四类在 pre 阶段就能搞定。
 
 ---
 
-## Responsibility Boundary: Why LLMs "Over-Step"
+## 两阶段流水线，一个看似简单但很关键的设计决策
 
-### The LLM Over-Autonomy Problem
+做用户输入规范化的时候，我们撞上了一个根本矛盾。
 
-LLMs are trained to be helpful assistants. They want to complete every user request as thoroughly as possible. That sounds great until you realize what happens in practice. Without constraints, the LLM will happily do input normalization, intent recognition, AND answer the question all at once.
+有些问题，比如「第二个」这种指代，在意图识别之前就能解决。但有些问题，比如「现在最便宜的」这种外部事实，必须等到工具调用返回数据之后才能处理。
 
-- User asks 「市场占有率多少？」, LLM directly fabricates a number to answer
-- User asks 「帮我推荐裤子」, LLM directly recommends products
-- User asks 「现在最便宜的」, LLM fabricates real-time prices
+那怎么办？全部在预处理阶段做？跨时间指代和外部事实没法处理。全部推迟到 ReAct 循环？简单指代也要等工具调用，白白增加时延。
 
-This is disastrous in the normalization stage. The responsibility of normalization is to **understand the input, not to answer the question**.
+这两头都不对。
 
-### The Explicit Can-Do / Cannot-Do List
+我们的解法是两阶段分工。
 
-The solution is surprisingly simple. Give the LLM an explicit list of what it can and cannot do.
+![两阶段规范化流水线](arch_two_stage.png)
 
-| Can Do (8 items) | Cannot Do (8 prohibitions) |
-|------------------|---------------------------|
-| Pronoun resolution | Do not directly answer user questions |
-| Ellipsis completion | Do not execute tools |
-| Sentence correction | Do not make recommendations |
-| Term standardization | Do not judge business intent |
-| Slang explanation | Do not generate complete solutions |
-| Polysemy disambiguation | Do not fabricate facts |
-| Determine if clarification needed | Do not guess low-confidence content |
-| Determine if search needed | Do not fabricate real-time information |
+pre 阶段在意图识别之前跑，处理指代消解、省略补全、病句修正、术语标准化。deep 阶段在 ReAct 循环里跑，拿到工具返回的 observation 之后处理判断词量化、外部事实消解。
 
-The principle here is that **explicit lists are the simplest and most effective constraint method**. Vague role descriptions like 「you are an assistant」 are insufficient to constrain LLM behavior. Lists convert implicit expectations into explicit rules, enabling auditing and regression testing.
+说真的，这个设计看起来不起眼，但它解决了时延和完整性之间的张力。**能快的先快，不能快的等着，各干各的活**。
 
-### Implementation
+这个思路还有个更极端的版本，如果分类器检测到输入**压根没有任何问题**，没有指代、没有省略、没有口语化、没有黑话、没有主观词、没有外部事实，那连 LLM 都不用调，直接返回原始输入。像「我要退款」这种四个字的输入，分类器一圈 regex 跑完发现干干净净，规范化瞬间返回（0ms），不浪费十几秒等推理模型「思考」完告诉你「没有需要规范化的」。约束提取也是同样的逻辑，regex 没匹配到任何约束模式，输入里也不含「不超过」「必须」「最好」这类关键词，就跳过 LLM 调用。
 
-The responsibility boundary is injected as a hard constraint via the System Prompt, and the normalization result will **not contain** direct answers to user questions.
-
-- The prompt constants are `SYSTEM_PROMPT`, `CAN_DO`, `CANNOT_DO` in `src/user_input_normalization/pre_normalization/prompts.py`
-- The boundary validation is `PreNormalizer.validate_boundary()` which checks for over-stepping in `normalizer.py`
-- Regression tests in `tests/test_pre_normalization.py::TestResponsibilityBoundary` verify no answering, no tool execution, no fact fabrication
+这个快速路径上线之后，简单输入的总处理时间从 31 秒直接降到了 4 秒，7 倍的提升。
 
 ---
 
-## Pronoun Resolution and Cross-Turn Memory
+## 大模型为什么会「越权」，以及怎么管住它
 
-### Pronoun Resolution Table as Key Facts
+大模型被训练成「helpful assistant」，它天生就想着尽可能完成用户的请求。你要是不管它，它会一股脑把输入规范、意图识别、回答问题全干完。
 
-Pronoun resolution is not a one-time operation. The results need cross-turn reuse.
+用户问「市场占有率多少？」，它直接编一个数字回答你。
 
-```
-Turn 3: "第一个方案适合生产吗？" -> Resolve: 第一个方案 -> TCC方案
-Turn 5: "那个 TCC 方案成本多少？" -> Direct hit by name indexing
-Turn 7: "第一个呢？" -> Reuse turn 3 resolution
-```
+用户问「帮我推荐裤子」，它直接给你推荐产品。
 
-If you re-resolve every turn, you get high cost, potential inconsistency, and poor user experience. Nobody wants that.
+用户问「现在最便宜的」，它伪造一个实时价格。
 
-### Implementation
+这在规范化阶段是灾难性的。**规范化的职责是理解输入，不是回答问题**。你想想看，如果需求分析师还没把需求整理清楚，开发就开始写代码了，那能对吗？
 
-Resolution results are returned via the `pronoun_resolutions` field of the API response, and are automatically reused across turns under the same `session_id`.
+我们的解法是显式的「能做 / 不能做」清单，直接写进 System Prompt。
 
-```json
-{
-  "pronoun_resolutions": [
-    {
-      "pronoun": "第二个",
-      "resolved_to": "TCC方案",
-      "confidence": 0.95,
-      "evidence_source": "对话历史第3轮",
-      "named_entity": "TCC方案"
-    }
-  ]
-}
-```
+能做的有 8 项，指代消解、省略补全、病句修正、术语标准化、黑话解释、多义词消歧、判断是否需要澄清、判断是否需要搜索。
 
-- The API response field is `pronoun_resolutions` (see [API Reference - pronoun_resolutions item structure](https://github.com/xiaoyesoso/XIntent/blob/main/docs/API.md#pronoun_resolutions-item-structure))
-- The data model is `PronounResolution` in `src/user_input_normalization/models.py`
-- Cross-turn storage uses `KeyFactStore.find_pronoun_resolution()` in `src/user_input_normalization/storage/base.py`
-- The write logic is `PreNormalizer._write_pronoun_facts()` in `normalizer.py`
-- Cross-turn reuse tests are in `tests/test_pre_normalization.py::TestCrossTurnReuse`
+不能做的也有 8 项，不直接回答用户问题、不执行工具、不做最终推荐、不判断业务意图、不生成完整方案、不擅自补充事实、不强行猜测低置信内容、不伪造实时信息。
+
+我自己的感受是，显式清单是最简单、最有效的约束方式。模糊的角色描述，比如「你是一个助手」，根本管不住大模型。清单把隐式期望变成了显式规则，好审计，好回归测试。
 
 ---
 
-## Named Indexing: Cognitive Load and Reference Accuracy
+## 指代消解与跨轮记忆，让 Agent 真正记住你说过什么
 
-### The Problem with Ordinal References
+指代消解不是做完就完了，消解结果需要**跨轮复用**。
 
-If the Agent outputs 「方案一、方案二、方案三」 and the user later references 「第二个」, the LLM is prone to reference errors during inference. **Ordinals have no semantics, and LLM attention may misalign**.
+举个例子。
 
-### The Advantages of Semantic Naming
+第 3 轮说「第一个方案适合生产吗？」，消解出「第一个方案」指的是 TCC 方案。到了第 5 轮用户说「那个 TCC 方案成本多少？」，按名索引直接命中。到了第 7 轮用户说「第一个呢？」，直接复用第 3 轮的消解结果。
 
-Now consider this. If the Agent outputs 「TCC方案、轻量方案、企业方案」 and the user references 「TCC方案」, name-based indexing has higher match accuracy, lower cognitive load, and avoids inference errors.
+你想想看，如果每轮都重新消解一遍，成本高不说，还可能不一致。第 3 轮说「第一个」是 TCC 方案，第 7 轮再消解一次说不定就飘了。用户体验也差。
 
-This connects to the ancient concept of the rectification of names. **If names are not correct, language cannot flow**. If language cannot flow, things cannot be done. Ordinals are weak identifiers. Semantic names are strong identifiers.
+消解结果里有个字段我特别想聊，叫 `named_entity`，语义化命名。
 
-### Implementation
+如果 Agent 输出「方案一、方案二、方案三」，用户后面用「第二个」来引用，大模型在推理阶段**容易引用错误**。为什么？序号没有语义，大模型的 attention 容易对错。第几个第几个，它自己也搞不清。
 
-- The API response field is `pronoun_resolutions[].named_entity`, the semantic name
-- The naming logic is `PreNormalizer._ensure_named_entities()` in `normalizer.py`
-- Named indexing tests are in `tests/test_pre_normalization.py::TestPronounResolution::test_named_entity_set`
+但如果 Agent 输出「TCC 方案、轻量方案、企业方案」，用户后面用「TCC 方案」引用，按名索引匹配准确率高，认知负荷低，规避推理错误。
 
----
-
-## Clarification Mechanism: Handling Uncertainty
-
-### Why Guessing Doesn't Work
-
-Error accumulation is a real risk. Turn 1 guesses wrong. Turn 2 continues reasoning based on the wrong result. The final answer completely deviates. By the time you notice, the damage is done.
-
-### Confidence Threshold Mechanism
-
-```
-Confidence >= 0.6 -> Resolve directly
-Confidence < 0.6  -> Trigger clarification, ask user
-```
-
-The principle is simple, **better to not answer than to answer wrong**. The threshold θ_clarify is configurable, defaulting to 0.6, balancing efficiency and accuracy.
-
-### Implementation
-
-When `paused_for_clarification` is `true`, the response contains a `clarification` object, and the client should pause processing and present the clarification question to the user.
-
-```json
-{
-  "paused_for_clarification": true,
-  "clarification": {
-    "reason": "代词消解失败",
-    "item": "那个帅气的同事",
-    "candidates": [],
-    "question": "您说的'那个帅气的同事'具体是指什么？请提供更多信息。",
-    "confidence": 0.2
-  }
-}
-```
-
-- The API response fields are `paused_for_clarification` and `clarification` (see [API Reference - clarification structure](https://github.com/xiaoyesoso/XIntent/blob/main/docs/API.md#clarification-structure-when-paused_for_clarification-is-true))
-- The handler is `ClarificationHandler` in `src/user_input_normalization/clarification/handler.py`
-- The config items are `theta_clarify=0.6` and `max_consecutive_clarifications=3` in `src/user_input_normalization/config.py`
-- The resume entry is `NormalizationPipeline.resume_after_clarification()` in `pipeline.py`
+我是真的觉得，这事儿孔老夫子两千多年前就说过了，「名不正则言不顺，言不顺则事不成」。**序号是弱标识，语义化命名是强标识**。古人诚不欺我。
 
 ---
 
-## Attribute Retrieval Resolution: RAG Long-Term Memory
+## 澄清机制，宁可问一句也不要瞎猜
 
-### Problem Scenario
+误差累积是真实存在的风险。
 
-Here's a scenario that sounds simple but is genuinely hard. Before a holiday, the user asks the Agent to recommend a travel destination. The Agent recommends Jiming Temple (鸡鸣寺) for cherry blossoms. After the holiday, the user inputs, 「你上次推荐的看樱花的那个地方……」
+第 1 轮猜错了，第 2 轮基于错误继续推断，到最后答案完全偏离。这就像你导航起点设错了，越开越远，还觉得自己挺对。
 
-The challenges stack up. Long time span means short-term memory has expired. Attribute anaphora means 「看樱花的」 is an attribute modifier, not a direct reference.
+所以我们设了置信度阈值。置信度大于等于 0.6 的直接消解，低于 0.6 的触发澄清，询问用户。阈值可以配置，默认 0.6，在效率和准确率之间找平衡。
 
-### Two-Step Inference + Compensation Mechanism
+我始终坚信「**宁可不答，不可错答**」这个原则。
 
-1. **Attribute extraction + vector search**. Extract ["樱花", "旅游"], search historical dialogue store to recall details
-2. **LLM inference**. Infer based on window content, which gives us 「鸡鸣寺」
-3. **Compensation mechanism** when search fails. Extract attributes to issue tool calls, then re-reason
-
-### Implementation
-
-Attribute retrieval resolution is automatically triggered in the pipeline when an attribute anaphora pattern is detected, and resolution results are written back to `pronoun_resolutions`.
-
-- The resolver is `AttributeResolver` in `src/user_input_normalization/attribute_resolution/resolver.py`
-- The two-step inference flow is `AttributeResolver.resolve()` then `extract_attributes()` then `recall_details()` then `infer()`
-- The compensation mechanism is `AttributeResolver.compensation()` which simulates a tool call and re-reasoning
-- The trigger condition is `NormalizationPipeline._is_attribute_anaphora()` which detects attribute anaphora patterns
-- Tests are in `tests/test_attribute_resolution.py::TestJimingTempleCase`, the Jiming Temple end-to-end case
+澄清不是无限的。框架按 session 追踪连续澄清次数，连续 3 次之后系统降级为「最佳猜测」模式，接受置信度最高的候选，而不是再次询问。不能让用户陷入无限澄清的死循环里，3 次之后就必须给出一个答案，哪怕不是最优的。
 
 ---
 
-## Vocabulary Table Self-Evolution: Emergent Knowledge
+## 属性检索指代消解，给 Agent 装上 RAG 长期记忆
 
-### The Problem
+有一个特别真实的场景。
 
-The same word or abbreviation has different meanings in different industries, domains, and contexts. Manually maintaining vocabulary tables is unrealistic. New words constantly emerge, and you can't keep up.
+用户假期前让 Agent 推荐出游地，Agent 推荐了鸡鸣寺看樱花。假期结束了，用户输入，「你上次推荐的看樱花的那个地方……」
 
-### The Self-Iteration Mechanism
+难点在哪？时间跨度太长，短期记忆早失效了。而且这是属性指代，「看樱花的」是属性修饰，不是简单的序号指代。
 
-```
-Online dialogue -> Offline analysis -> Mark candidate terms -> Threshold check -> Promote to vocab table
-```
+我们用了两步推理加补偿机制。
 
-The threshold rules are designed to ensure stability. Total count > 100. Discussant count > 3 for public vocabulary. Consecutive discussion > 10.
+第一步，属性提取加向量检索，提取出「樱花」「旅游」这样的关键词，去历史对话库里召回细节。第二步，大模型基于召回的窗口内容推断出「鸡鸣寺」。如果检索失败了，还有补偿机制，提取属性发起工具调用，再次推理。
 
-**This is emergent knowledge**. The vocabulary table emerges bottom-up from actual dialogue. Threshold filtering ensures stability, and human review serves as a backstop.
-
-### Implementation
-
-Term standardization results are returned via the `term_mappings` field of the API response.
-
-```json
-{
-  "term_mappings": [
-    {"original": "RAG", "standard": "检索增强生成", "source": "vocabulary-table"}
-  ]
-}
-```
-
-- The API response field is `term_mappings` (see [API Reference - term_mappings item structure](https://github.com/xiaoyesoso/XIntent/blob/main/docs/API.md#term_mappings-item-structure))
-- The vocabulary service is `VocabularyTable` in `src/user_input_normalization/vocabulary/table.py`
-- The offline analyzer is `OfflineAnalyzer` in `src/user_input_normalization/vocabulary/offline_analyzer.py`
-- The storage interface is `VocabStore` in `src/user_input_normalization/storage/base.py`
-- The config items are `min_total_count=100`, `min_discussant_count=3`, `min_consecutive_count=10` in `config.py`
+我当时真的被这个场景震到了，因为它完美展示了短期记忆不够用的时候该怎么办。
 
 ---
 
-## Adjective Quantification: From Subjective to Objective
+## 词汇表自我演进，让知识从对话中「长」出来
 
-### The Problem
+同样的词汇或缩写，在不同行业、领域、上下文里意思完全不一样。人工维护词汇表？不现实，新词每天都在冒出来。
 
-**Any unquantified adjective causes Agent output drift**. Many Agents handle this crudely. 「性价比高」 directly equals 「low price」, ignoring quality, performance, brand, and after-sales. That kind of simplification leads to terrible recommendations.
+我们做了一个自我迭代机制。线上对话会进入离线分析，标记候选词汇，达到阈值之后自动升级入词汇表。
 
-### Quantification Strategies
+阈值有三个，总出现次数超过 100 次，被超过 3 个不同的人讨论过，或者连续讨论超过 10 次。
 
-「性价比」 has two reasonable interpretations, and both are valid.
-
-| Strategy | Meaning | Tool Parameters |
-|----------|---------|-----------------|
-| Same price, better quality | At the same price point, better quality/config/service | `price_range: [150, 200], quality_rank: top 30%` |
-| Same quality, lower price | At the same quality level, lower price | `price_range: [100, 150], quality_rank: top 50%` |
-
-### Implementation
-
-Quantification results are returned via the `quantifiable_adjectives` field of the API response, and the request must include `observation` (like current price) to complete quantification.
-
-```bash
-curl -X POST http://localhost:8000/normalize \
-  -d '{"raw_input": "帮我推荐更有性价比的牛仔裤", "session_id": "s2", "turn": 1,
-       "observation": {"current_price": 200}}'
-```
-
-```json
-{
-  "quantifiable_adjectives": [
-    {
-      "adjective": "性价比",
-      "quantified": true,
-      "quantified_value": {"price_range": [150, 200], "quality_rank": "top 30%"},
-      "route_to": null
-    }
-  ],
-  "stage_reached": "deep"
-}
-```
-
-- The API request field is `observation`, which passes current price and other context to trigger deep-stage quantification
-- The API response field is `quantifiable_adjectives` (see [API Reference - quantifiable_adjectives item structure](https://github.com/xiaoyesoso/XIntent/blob/main/docs/API.md#quantifiable_adjectives-item-structure))
-- The quantification engine is `QuantificationEngine` in `src/user_input_normalization/quantification/engine.py`
-- Built-in rules are in `DEFAULT_RULES` with 6 rules covering 性价比, 划算, 再高级一点, and more, in `quantification/rules.py`
-- Deep normalization uses `DeepNormalizer.quantify_adjectives()` in `deep_normalization/normalizer.py`
+我觉得这个设计最妙的地方在于，**它是「涌现式知识」**。词汇表自下而上从实际对话中长出来，阈值过滤确保稳定性，人工审核兜底。不是我们坐在办公室里拍脑袋想出来的词表，是用户自己教会的。
 
 ---
 
-## Three-Layer Context Integration
+## 形容词可量化，把「性价比」变成机器能懂的数字
 
-### The Core Idea
+任何没量化的形容词都会导致 Agent 输出漂移。
 
-> All normalization measures can be summarized in one sentence, **deeply integrate context**.
+很多 Agent 处理得太粗暴了，「性价比高」直接等于「价格低」，质量、性能、品牌、售后全忽略。这就像你去买车，说「我要性价比高的」，销售直接给你指了辆最便宜的，你什么感受？
 
-| Layer | Content | Source | Purpose |
-|-------|---------|--------|---------|
-| User Profile | Industry, preferences, behavior history | User profile store | Disambiguation tendency |
-| Key Facts | Preferences, opinions, attitudes, acknowledged points | Key fact store | Cross-turn reuse, completion basis |
-| Dialogue History | Summaries + details | Short-term memory + RAG long-term memory | Anaphora resolution evidence, ellipsis completion source |
+「性价比」其实有两种合理解释。一种是同等价格下质量配置服务更好，另一种是同等质量下价格更便宜。这两种解释对应的工具参数完全不同，一个是价格区间 150-200、质量排名前 30%，另一个是价格区间 100-150、质量排名前 50%。
 
-### Implementation
-
-The three-layer context is automatically assembled inside `PreNormalizer.normalize()`, associated via `user_id` and `session_id`.
-
-- The integrator is `ContextIntegrator.assemble()` in `src/user_input_normalization/context/integrator.py`
-- The context model is `ContextBundle` with user_profile, key_facts, dialogue_summary, and recalled_details
-- Priority conflict resolution uses `ContextIntegrator.resolve_conflict()` with the order Key Facts > User Profile > Dialogue History
-- The storage interfaces are `UserProfileStore`, `KeyFactStore`, `DialogueHistoryStore` in `storage/base.py`
-- For observability, `ContextIntegrator.explain_influence()` returns an influence report for each layer
+量化引擎内置了 6 条规则，覆盖性价比、划算、再高级一点这类常见主观表达，需要拿到当前价格等上下文（也就是 observation）才能完成量化。
 
 ---
 
-## Completeness Check: The Gatekeeper
+## 三层上下文整合，所有规范化措施的一句话总结
 
-### Why a Check Is Needed
+聊到这你会发现，**所有的规范化措施都可以归结为一句话，深度整合上下文**。
 
-Normalization is not 「call the LLM once and done.」 The LLM may miss things. Incomplete subject-predicate-object. Unresolved pronouns. Unquantified adjectives. You need a gatekeeper.
+上下文分三层。最底层是对话历史，摘要加细节，来自短期记忆和 RAG 长期记忆，用来做指代消解证据和省略补全来源。中间层是关键事实，喜好、观点、态度、已认可的点，存在 KeyFactStore 里，用来跨轮复用和补全。最上层是用户画像，行业、偏好、历史行为，用来做消歧倾向。
 
-### Three Checks + Routing
-
-```
-Check passes -> Flow to intent recognition
-Missing SPO / unresolved pronouns -> Trigger clarification (paused_for_clarification: true)
-Unquantified adjectives -> Route to deep-normalization (stage_reached: "deep")
-```
-
-### Implementation
-
-Check results affect the `stage_reached` and `paused_for_clarification` fields of the API response.
-
-- The checker is `CompletenessChecker` in `src/user_input_normalization/pre_normalization/completeness_checker.py`
-- The check method is `check_and_route()` which returns `(check_result, route_target, route_reason)`
-- The check items are `spo_complete` for SPO, `pronouns_resolved` for pronouns, `adjectives_quantified` for adjectives
-- The API impact is that unquantified adjectives route to `stage_reached: "deep"`, and unresolved pronouns trigger `paused_for_clarification: true`
+三层的优先级是关键事实大于用户画像大于对话历史，冲突的时候按这个顺序裁决。
 
 ---
 
-## Few-Shot Retrieval Injection: Economics and Feedback Loop
+## 聊到这，先做个小结
 
-### The Problem
+模块一到此结束，用户输入规范化这块的核心思路其实就五句话。
 
-Few-shot examples significantly improve normalization quality. But injecting all examples would overflow the context window. You need to be selective.
+**深度整合上下文**，所有的措施都围绕这一句话。
 
-### Retrieval Injection + Online Sinking
+**两阶段分工**，能立即解决的在 pre，需要工具的在 deep。
 
-```
-User input -> Vectorize -> Search top-k similar examples -> Inject into Prompt
-Online encounters strange input -> Successfully resolved -> Organize as few-shot example -> Save to library -> Next similar input can reference
-```
+**显式约束**，职责边界、完整性校验、澄清阈值，防止大模型越权和瞎猜。
 
-**This is a data flywheel**. The longer the system runs, the richer the example library, and the higher the normalization quality. It gets smarter with use.
+**结构化输出**，消解表格、主谓宾、量化字段，让下游能程序化消费。
 
-### Implementation
+**自我演进**，词汇表迭代、few-shot 沉淀，系统越用越聪明。
 
-Few-shot injection is automatically executed inside `PreNormalizer.normalize()`, transparent to API callers.
+接下来聊模块二，三层意图识别。这块的思路也五句话。
 
-- The example storage is `FewShotStore` in `src/user_input_normalization/storage/base.py`
-- The retrieval injection is `PreNormalizer._build_user_prompt()` which calls `FewShotStore.search(top_k=3)`
-- Online sinking uses `PreNormalizer._sink_to_fewshot()` which automatically saves strange inputs to the library
-- The formatting function is `format_fewshot()` in `pre_normalization/prompts.py`
-- The config items are `top_k=3` and `enabled=True` in `config.py`
+**瀑布式升级**，从便宜快的开始，按需升级（Code -> Flash -> Pro）。
 
----
+**多信号置信度**，绝不只信大模型自报的 confidence，融合规则命中、向量相似度、历史准确率。
 
-## Summary
+**槽位填充是识别的一部分**，意图加参数加约束是一个结构化输出，不是独立阶段。
 
-The core ideas of user input normalization, Module 1, can be boiled down to a few key insights.
+**不确定性的双出口**，不支持的意图给出原因拒识，不清晰的意图触发有界澄清循环。
 
-1. **Deeply integrate context**. All measures revolve around this one sentence.
-2. **Two-stage division of labor**. What can be solved immediately goes to pre. What needs tools goes to deep.
-3. **Explicit constraints**. Responsibility boundaries, completeness checks, clarification thresholds prevent LLM over-stepping and guessing.
-4. **Structured output**. Resolution tables, SPO, quantification fields enable downstream programmatic consumption.
-5. **Self-evolution**. Vocabulary table iteration, few-shot sinking make the system smarter with use.
-
-Coming back to Module 2, the core ideas of three-layer intent recognition are equally clear.
-
-1. **Waterfall escalation**. Start cheap and fast, escalate only when needed, from Code to Flash to Pro.
-2. **Multi-signal confidence**. Never trust LLM self-reported confidence alone. Fuse with rule match, vector similarity, historical accuracy.
-3. **Slot filling as part of recognition**. Intent plus parameters plus constraints are one structured output, not separate stages.
-4. **Dual exits for uncertainty**. Unsupported intent is rejected with reason. Unclear intent triggers a bounded clarification loop.
-5. **Closed-loop evaluation**. Test set plus next-turn implicit signals feed back into metrics for continuous improvement.
-
-### Principle-to-Interface Mapping Table
-
-#### Module 1: Normalization
-
-| Technical Principle | API Request Field | API Response Field | Core Class |
-|---------------------|-------------------|--------------------|------------|
-| Six-category classification | - | `classification_tags` | `InputClassifier` |
-| Two-stage pipeline | `observation` | `stage_reached` | `NormalizationPipeline` |
-| Responsibility boundary | - | (no answer content appears) | `SYSTEM_PROMPT` / `CAN_DO` / `CANNOT_DO` |
-| Pronoun resolution | `session_id` | `pronoun_resolutions` | `PreNormalizer` / `KeyFactStore` |
-| Named indexing | - | `pronoun_resolutions[].named_entity` | `PreNormalizer` |
-| Clarification mechanism | - | `paused_for_clarification` / `clarification` | `ClarificationHandler` |
-| Attribute retrieval resolution | `session_id` | `pronoun_resolutions` (written back) | `AttributeResolver` |
-| Vocabulary table | - | `term_mappings` | `VocabularyTable` / `OfflineAnalyzer` |
-| Adjective quantification | `observation` | `quantifiable_adjectives` | `QuantificationEngine` / `DeepNormalizer` |
-| Ellipsis completion | - | `completions` | `PreNormalizer` |
-| Completeness check | - | `stage_reached` / `paused_for_clarification` | `CompletenessChecker` |
-| Few-shot injection | - | (automatic internally) | `FewShotStore` / `PreNormalizer` |
-
-#### Module 2: Intent Recognition
-
-| Technical Principle | API Request Field | API Response Field | Core Class |
-|---------------------|-------------------|--------------------|------------|
-| Three-layer waterfall | `text` | `source` / `layer_reached` | `IntentRecognitionPipeline` |
-| Confidence routing | - | `confidence` / `need_clarification` | `ConfidenceRouter` |
-| Multi-signal fusion | - | `confidence` | `MultiSignalFuser` |
-| Slot filling | - | `slots` / `missing_slots` | `SlotExtractor` |
-| Hard/soft constraints | - | `hard_constraints` / `soft_constraints` | `ConstraintExtractor` |
-| Cross-turn slot accumulation | `session_id` / `turn` | `slots` (accumulated) | `CrossTurnSlotMerger` / `SlotStateStore` |
-| Rejection (unsupported) | - | `rejection_reason` | `RejectionClarificationHandler` |
-| Clarification (unclear) | - | `need_clarification` / `clarification_question` | `RejectionClarificationHandler` |
-| Intent switching | `session_id` | `intent_switched` / `previous_intent` | `IntentHistoryStore` |
-| Page guidance (code layer) | `event` | `intent` / `source: "code-layer"` | `PageGuidanceMatcher` |
-| Hierarchical intents | - | (intent with `parent_intent`) | `IntentRegistry` |
-| Evaluation metrics | - | (via `TestRunner`, not HTTP) | `MetricsCalculator` / `TestSet` |
+**闭环评估**，测试集加下一轮隐式信号回填指标，持续改进。
 
 ---
 
-## Why "Just Call a Big Model" Isn't Enough
+## 为什么「直接调大模型做意图识别」是错的
 
-### The Interview Question
+很多朋友可能不知道，我见过太多 Agent 项目「直接调个大模型分类」就完事了。
 
-When asked 「how do you do intent recognition in your Agent?」 many candidates answer 「call a big model to classify.」 In engineering, **this is wrong for three reasons**.
+**在工程上这是错的。不是不对，是不够**。原因有三个。
 
-1. **Cost and latency**. A single deep reasoning call can take 5-15 seconds. Most user inputs like 「continue」, 「next」, 「refund」 are unambiguous and don't need it.
-2. **Confidence is not a probability**. LLM self-reported `confidence` is a self-judgment score, not a calibrated probability. Treating it as ground truth leads to over-acceptance of wrong answers.
-3. **No dual exits**. A single LLM call produces one answer. Engineering needs explicit handling for 「unsupported」 (intent not in candidate list) and 「unclear」 (low confidence or missing required slots). These are two distinct failure modes.
+**成本与时延**，单次深度推理调用可能耗时 5 到 15 秒。但你想想看，大多数用户输入，「继续」、「下一个」、「退款」，都是无歧义的，根本不需要深度推理。用大炮打蚊子，又慢又贵。
 
-### Implementation
+**置信度不是概率**，大模型自报的 confidence 是「自评得分」，不是校准过的概率。把它当真值，错误答案会被过度接受。模型说「我 90% 确定是退款意图」，你就真信了 90%？
 
-The framework introduces a three-layer waterfall that addresses all three concerns.
+**没有双出口**，单次 LLM 调用只产生一个答案。但工程上你需要显式处理两种截然不同的失败，「不支持」（意图不在候选列表中）和「不清晰」（低置信度或缺必填槽位）。一个答案搞不定两种失败。
 
-- The service entry is `POST /recognize` (see [API Reference](https://github.com/xiaoyesoso/XIntent/blob/main/docs/API.md#4-post-recognize--intent-recognition))
-- The orchestrator is `IntentRecognitionPipeline` in `src/intent_recognition/pipeline.py`
-- The design decisions are the waterfall architecture, the independent stage, and the dual exits
+本框架引入三层瀑布结构，同时解决上述三个问题。
 
 ---
 
-## Three-Layer Waterfall Architecture
+## 三层瀑布式架构，从便宜到贵的正确升级姿势
 
-### The Cascade
+![三层瀑布式架构](arch_waterfall.png)
 
-This is where the architecture gets elegant. Instead of one big call, you cascade through three layers, escalating only when the previous layer can't handle it.
+**L1 代码层**，三种识别方式，页面引导（UI 事件到意图）、关键字/正则匹配、规则引擎（上下文状态加规范化输入）。返回第一个命中或「未命中」信号。**零 LLM 调用，10 毫秒以内。**
 
-```
-Normalized Input -> [L1 Code Layer] --miss--> [L2 Lightweight LLM] --low conf--> [L3 Deep LLM]
-                        |                              |                              |
-                        +------- hit (conf=1.0) ------+---------- high conf --------+
-                                                       |
-                                              [Slot Filling] -> [Rejection / Clarification]
-                                                       |
-                                          IntentRecognitionResult
-```
+**L2 轻量 LLM**，Flash/Mini 模型加结构化 Prompt（候选意图加槽位加 few-shot）。置信度路由，0.85 以上接受，0.6 到 0.85 之间澄清，0.6 以下升级到 L3。
 
-**Layer 1, Code Layer** has three recognition methods. Page guidance maps UI events to intents. Keyword and regex matching catches explicit patterns. The rule engine combines context state with normalized input. It returns the first match or an 「unmatched」 signal. **Zero LLM calls, under 10ms.**
+**L3 深度 LLM**，深度推理模型处理 5 类复杂场景，复杂表达（病句/倒装）、跨轮上下文依赖、意图切换、多意图分解、隐式信息补全。
 
-**Layer 2, Lightweight LLM** uses a Flash or Mini model with a structured prompt containing candidate intents, slots, and few-shot examples. Confidence routing sends `>=0.85` to accept, `0.6-0.85` to clarify, and `<0.6` to escalate to L3.
+你想想看，三层并行会让 API 成本直接变 3 倍，而且 Flash 模型的置信度和 Pro 模型的置信度根本没法直接比较。瀑布只在未命中或低置信度时升级，所以大多数请求止步于 L1 或 L2。
 
-**Layer 3, Deep LLM** is the deep reasoning model for 5 complex scenarios. Complex expressions like 病句 and 倒装. Cross-turn context dependency. Intent switching. Multi-intent decomposition. Implicit info completion.
+说真的，**80% 的请求在 L1 就搞定了**，根本不需要花 LLM 的钱。
 
-### Why Waterfall, Not Parallel
-
-Parallel execution of all three layers would cost 3× the API calls, and Flash model confidence versus Pro model confidence are not directly comparable. The waterfall escalates only on miss or low-confidence, so most requests stop at L1 or L2. It's economics and accuracy working together.
-
-### Graceful Degradation
-
-If L3 fails, maybe a timeout or API error, the pipeline falls back to the L2 result with a warning log rather than failing the whole request. The user still gets an answer, just not the deepest one.
-
-### Implementation
-
-- L1 Code Layer lives in `src/intent_recognition/code_layer/` with `classifier.py`, `page_guidance.py`, `keyword_matcher.py`, `rule_engine.py`
-- L2 Lightweight LLM lives in `src/intent_recognition/lightweight_llm/` with `classifier.py`, `confidence_router.py`, `multi_signal.py`, `prompts.py`
-- L3 Deep LLM lives in `src/intent_recognition/deep_llm/` with `classifier.py`, `prompts.py`
-- The orchestrator is `IntentRecognitionPipeline.recognize()` in `src/intent_recognition/pipeline.py`
-- The config flags are `enable_code_layer`, `enable_lightweight_llm`, `enable_deep_llm` in `src/intent_recognition/config.py`
+如果 L3 失败了（超时、API 报错），流水线会回退到 L2 的结果并打 warning 日志，而不是整个请求崩掉。用户感知不到，但你能从日志里看到。这种优雅降级在生产环境太重要了。
 
 ---
 
-## Confidence Routing and Multi-Signal Fusion
+## 置信度路由与多信号融合，别只信大模型自己说的
 
-### The Problem with LLM Confidence
+大模型自报的置信度是「自评得分」，反映的是模型内部的确定性，不是校准过的概率。
 
-Here's something that took me a while to appreciate. LLM self-reported confidence is a self-judgment score. It reflects the model's internal certainty, not a calibrated probability. Two failure modes result from this.
+两种失败模式特别要命。
 
-- **Over-confident on wrong answers**. The model says 0.9 confidence on a misclassified intent.
-- **Under-confident on right answers**. The model says 0.5 on a correct intent, triggering unnecessary escalation.
+**错答时过度自信**，模型对一个错分类的意图报 0.9 置信度，你信了，结果给用户走了错误流程。
 
-**You can't just trust the number**. You need more signals.
+**对答时不够自信**，模型对一个正确意图报 0.5 置信度，触发不必要的升级，白白浪费一次 L3 调用。
 
-### Multi-Signal Fusion
+所以我们不只看 LLM 置信度，融合四个信号。整个过程和五因子仲裁长这样。
 
-The framework fuses four signals to produce a more reliable confidence score.
+![置信度路由与五因子仲裁](arch_confidence_routing.png)
 
-| Signal | Weight | Source |
-|--------|--------|--------|
-| LLM confidence | 0.5 | Model output |
-| Rule match | 0.2 | Code layer keyword/regex hit on same intent |
-| Vector similarity | 0.2 | Embedding similarity to positive examples |
-| Historical accuracy | 0.1 | Per-intent accuracy from evaluation store |
+LLM 置信度权重 0.5，规则命中权重 0.2，向量相似度权重 0.2，历史准确率权重 0.1。融合之后，0.85 以上直接接受，0.6 以下升级 L3，中间的模糊区间进入五因子仲裁。
 
-The fused confidence is then routed through three thresholds.
+五因子仲裁有个关键设计点，因子的优先级顺序不能乱。规则校验在前，先微调置信度。然后是槽位完整性，缺必填槽位就澄清。再然后是硬约束风险，高风险意图加暂定证据也要澄清。接下来是候选间距，如果第一名和第二名的差距不到 0.1，说明模型自己都拿不准，直接升级 L3。最后才看置信度加历史准确率，历史上这个意图经常认错且当前置信度不够高，就澄清。
 
-- `>= 0.85` means accept
-- `>= 0.6 and < 0.85` means clarify, ask the user
-- `< 0.6` means escalate to L3
-
-### Implementation
-
-- The confidence router is `ConfidenceRouter` in `src/intent_recognition/lightweight_llm/confidence_router.py`
-- The multi-signal fusion is `MultiSignalFuser` in `src/intent_recognition/lightweight_llm/multi_signal.py`
-- The config is `ConfidenceConfig` in `src/intent_recognition/config.py` with `accept_threshold=0.85`, `clarify_threshold=0.6`, and the weight fields
+为什么槽位完整性要排在风险前面？因为如果反过来，一个高风险意图缺了必填槽位，系统会先报「风险过高」，但用户根本不知道该补什么。「缺必填槽位」是可操作的反馈，他能补，「高风险」他不知道该怎么办。
 
 ---
 
-## Slot Filling: Hard/Soft Constraints and Cross-Turn Accumulation
+## 槽位填充，硬约束、软约束和跨轮累积
 
-### Slot Filling as Part of Recognition
+**意图识别不只是「什么意图」，而是「什么意图 + 什么参数 + 什么约束」**。槽位填充被集成进识别流水线，不是独立阶段。
 
-Intent recognition is not just 「what intent.」 It's 「**what intent plus what parameters plus what constraints**.」 Slot filling is integrated into the recognition pipeline, not a separate stage. This was a deliberate design choice.
+你想想看，用户说「帮我推荐一款 3000 元以内的华为手机」，意图是商品推荐，预算 3000、品牌华为，这些都是意图的一部分。拆开来做没道理。
 
-### Hard vs Soft Constraints
+这里有意思了，硬约束和软约束必须分开。硬约束是过滤条件，比如「不超过 3000」「必须华为」「不要二手」，不满足的直接排除。软约束是排序权重，比如「最好轻薄」「优先蓝色」「续航越长越好」，满足不了也没关系但不能因此排除。混在一起处理的话，「最好轻薄」会变成「必须轻薄」，把厚重但性能好的选项全过滤掉了，用户体验极差。
 
-| Constraint Type | Examples | Semantics |
-|----------------|----------|-----------|
-| Hard | 「不超过3000」, 「必须华为」, 「不要二手」 | Must satisfy, filter results |
-| Soft | 「最好轻薄」, 「优先蓝色」, 「续航越长越好」 | Best effort, sort or boost |
+本框架用正则模式处理常见的中文约束表达，复杂情况回退到 LLM 抽取。约束以规范化表达式（比如 `price<=3000`）加原始文本返回，便于追溯。
 
-The framework uses regex patterns for common Chinese constraint expressions, falling back to LLM extraction for complex cases. Constraints are returned as normalized expressions like `price<=3000` plus raw text for traceability.
-
-### Cross-Turn Accumulation
-
-In a ReAct/TAO loop, users iteratively refine their request across turns. This is natural conversation behavior.
-
-```
-Turn 1: "帮我推荐一款3000元以内的手机"  -> {category: 手机, budget_max: 3000}
-Turn 2: "预算可以到4000"                -> {category: 手机, budget_max: 4000}  (latest-wins)
-Turn 3: "最好是华为"                    -> {category: 手机, budget_max: 4000, brand: 华为}  (accumulate)
-```
-
-The **latest-wins strategy** means when the same slot appears in a new turn, the new value overwrites the old. Conflicts are recorded for debugging.
-
-**Constraint accumulation** works differently. Constraints don't overwrite. Unique expressions are appended. The `has_constraint_conflict()` function detects contradictory hard constraints, like `price<100` versus `price>200`.
-
-### Implementation
-
-- The slot extractor is `SlotExtractor` in `src/intent_recognition/slot_filling/extractor.py`
-- The constraint extractor is `ConstraintExtractor` in `src/intent_recognition/slot_filling/constraints.py`
-- The cross-turn merger is `CrossTurnSlotMerger` in `src/intent_recognition/slot_filling/cross_turn.py`
-- The slot state store is `SlotStateStore` in `src/intent_recognition/storage/base.py`, with memory impl in `memory.py`
-- The API fields are `slots`, `missing_slots`, `hard_constraints`, `soft_constraints`
+跨轮累积有两个策略。槽位值用最新优先策略，同一槽位新值覆盖旧值，冲突会被记录用于调试。约束则是累积追加，不覆盖，但有矛盾检测，比如用户先说「不超过 100」又说「要 200 以上」，系统能检测出来。
 
 ---
 
-## Rejection and Clarification: Dual Exits
+## 拒识与澄清，两种截然不同的失败要分开处理
 
-### Two Distinct Failure Modes
+一句「我不知道」会把两种情况混在一起。用户分不清是该重新表述（意图不支持）还是补充信息（意图不清晰）。体验太差了。
 
-| Mode | Trigger | Response |
-|------|---------|----------|
-| Unsupported (拒识) | Intent not in candidate list | `rejection_reason` with supported intents listed |
-| Unclear (澄清) | Low confidence OR missing required slots | `clarification_question` to ask user |
+所以我们做了双出口。不支持的意图走拒识，告诉用户哪些是支持的，甚至给一个负样本重定向提示，比如用户问「iPhone 16 的电池容量」，系统不仅说不支持直接查参数，还提示他可以去商品查询意图。不清晰的意图走澄清，问用户具体缺什么信息。
 
-**A single 「I don't know」 answer conflates these two**. The user can't tell whether to rephrase (unsupported) or provide more info (unclear). That's terrible UX.
+澄清不是无限的，前面说过连续 3 次之后降级。如果用户的下一轮解除了澄清（比如补上了缺失的槽位），连续计数器重置。
 
-### Rejection Tells the User What IS Supported
-
-When the intent is not in the candidate list, the rejection reason includes three things.
-
-1. The unsupported content, echoed back
-2. The list of supported intents with descriptions and positive examples
-3. The redirect hints from negative examples, like `"iPhone 16的电池容量是多少 -> product_query"`
-
-### Clarification Has a Bounded Loop with Convergence Tracking
-
-Clarification is not infinite. The framework tracks consecutive clarifications per session.
-
-- After `max_consecutive_clarifications` (default 3), the system degrades to 「best guess」 mode. It accepts the highest-confidence candidate rather than asking again.
-- If the user's next turn resolves the clarification, like providing the missing slot, the consecutive counter resets.
-
-### Implementation
-
-- The handler is `RejectionClarificationHandler` in `src/intent_recognition/rejection_clarification/handler.py`
-- The config is `ClarificationConfig.max_consecutive_clarifications=3` in `src/intent_recognition/config.py`
-- The API fields are `rejection_reason`, `need_clarification`, `clarification_question`
+这个设计很重要，**不能让用户陷入无限澄清的死循环里**。
 
 ---
 
-## Next-Turn Implicit Evaluation
+## 下一轮隐式评估，不问用户也能知道对不对
 
-### The Problem with Explicit Feedback
+每次意图识别后问用户「我理解对了吗？」是糟糕的 UX。大多数用户不会答，答的人又有偏差，倾向于报错而不报对。你想想看，用着用着突然弹个框问你「我理解对了吗？」，你是不是想关掉这个应用？
 
-Asking users 「did I get that right?」 after every intent recognition is terrible UX. Most users won't answer. Those who do are biased toward reporting errors, not successes. You get skewed data and annoyed users.
+所以我们不问用户，而是在**下一轮的用户输入**中检测失败信号。
 
-### Implicit Signal Detection
+比如第 N 轮系统识别为商品推荐，第 N+1 轮用户说「你理解错了，我要查订单」，这就自动检测到第 N 轮的失败信号。默认的失败信号词包括「你理解错了」「不是这个意思」「不对，我要的是」这些。
 
-The framework detects failure signals in the **next turn's input**. No extra UI needed.
+检测到失败信号时做两件事，上一轮的意图在评估存储中被标记为错误，当前轮的意图重新识别（因为失败信号里常包含正确的意图）。
 
-```
-Turn N: "帮我推荐手机"  -> intent: product_recommendation
-Turn N+1: "你理解错了，我要查订单"  -> failure signal detected for Turn N
-```
-
-Default failure signals are 「你理解错了」, 「不是这个意思」, 「不是，我不是」, and 「不对，我要的是」.
-
-When a failure signal is detected, two things happen.
-
-1. The previous turn's intent is marked as incorrect in the evaluation store
-2. The current turn's intent is recognized fresh, since the failure signal often contains the correct intent
-
-### Convergence Tracking
-
-For clarification loops, the framework tracks whether the user's task progressed after clarification.
-
-- **Resolved** means the next turn's input is a normal request, not a failure signal or another clarification. The consecutive counter resets.
-- **Unresolved** means the next turn's input is another clarification response. The consecutive counter increments.
-
-### Implementation
-
-- The failure signal detection is `RejectionClarificationHandler.detect_implicit_failure()` in `src/intent_recognition/rejection_clarification/handler.py`
-- The config is `IntentRecognitionConfig.failure_signals` in `src/intent_recognition/config.py`
-- The evaluation store is `EvaluationStore` in `src/intent_recognition/storage/base.py`
+这个设计太爽了，**你不需要打扰用户，就能自动发现上一轮的错误并纠正**。
 
 ---
 
-## Intent Boundary Definition and Few-Shot Injection
+## 意图边界定义与 few-shot 注入，给意图画清楚地盘
 
-### The Boundary Problem
+意图之间有重叠。「iPhone 16 的电池容量是多少」既可能是查参数也可能是按电池推荐。没有显式边界，大模型会猜得不一致。今天猜这个，明天猜那个，用户懵了。
 
-Intents overlap. 「iPhone 16的电池容量是多少」 could be `product_query` (query specs) or `product_recommendation` (suggest based on battery). Without explicit boundaries, the LLM will guess inconsistently. One day it picks one, the next day the other.
+所以每个意图定义包含两部分，正样本和负样本。正样本是明确属于该意图的输入，负样本是看似相似但属于别的意图的输入，还带重定向目标。这些被注入 L2 Prompt 用于界定边界。就像教小孩认动物，不仅要给他看「这是猫」，还要给他看「这不是猫，这是狗」，边界才清楚。
 
-### Positive + Negative Examples
-
-Each `IntentDefinition` includes two types of examples.
-
-- **Positive examples** are inputs that definitely belong to this intent
-- **Negative examples** are inputs that look similar but belong to a different intent, with a redirect target, like `"3000以内有什么手机推荐 -> product_recommendation"`
-
-These are injected into the L2 prompt to define boundaries. It's like teaching a child the difference between a cat and a dog by showing examples of each, including the tricky cases.
-
-### Few-Shot Retrieval Injection
-
-For confusing intent pairs, the framework retrieves the top-k most similar historical examples from `FewShotStore` and injects them into the prompt. This is the same mechanism as Module 1's few-shot injection (section 13), reused across modules.
-
-### Implementation
-
-- The intent registry is `IntentRegistry` in `src/intent_recognition/intent_registry.py`, storing `IntentDefinition` with positive and negative examples
-- The prompt builder is `build_prompt()` in `lightweight_llm/prompts.py`, injecting candidate intents, slots, boundaries, and few-shot
-- The few-shot store is shared with Module 1 in `src/user_input_normalization/storage/base.py`
-- The config is `fewshot_top_k=3` and `fewshot_enabled=True` in `src/intent_recognition/config.py`
+对易混淆的意图对，框架还会动态检索 top-k 个最相似的历史例子注入 Prompt。
 
 ---
 
-## Hierarchical Intents and Decision Tree
+## 评估指标，4 层指标体系与 9 场景测试集
 
-### The Context Window Problem
+评估不是一个数字就能搞定的。我们做了 4 层指标。
 
-When the intent space grows beyond roughly 20 intents, listing all of them in the LLM prompt overflows the context window and degrades accuracy. The LLM gets confused by too many options.
+第一层是 Top-K 准确率，看正确意图是否在 top-K 中。第二层是按意图的准确率，看哪些意图容易被混淆成哪些。第三层是拒识和澄清的准确率，包括误拒率、漏拒率、澄清后收敛率，看双出口是否工作正常。第四层是槽位填充指标，槽位准确率、召回率、必填槽位完整率、约束识别准确率，看参数抽取是否正确。
 
-### Hierarchical Dispatch
+基准目标方面，领域专用 Agent 我们设的是 99%，因为意图空间有限、用户群体固定，这个目标是可以做到的。通用 Agent 是 85%，面对无限的意图空间，这已经是很高的基线了。
 
-The framework supports parent and child intent relationships.
-
-```python
-IntentDefinition(name="refund", parent_intent="order_query", ...)
-```
-
-When hierarchical dispatch is enabled, the flow changes.
-
-1. L1/L2 first recognizes the parent intent, like `order_query`
-2. The candidate list narrows to children of `order_query`, like `refund`, `exchange`, `cancel`
-3. L1/L2 runs again on the narrowed list
-
-This turns a flat 100-intent problem into two 10-intent problems. Much more manageable.
-
-### When to Enable
-
-Hierarchical dispatch is **off by default** (`enable_hierarchical=False`) because it adds latency from two recognition passes. Enable it only when the intent space is large enough to hurt L2 accuracy.
-
-### Implementation
-
-- The intent registry is `IntentRegistry` in `src/intent_recognition/intent_registry.py` with the `parent_intent` field and `get_children()` method
-- The config flag is `enable_hierarchical` in `src/intent_recognition/config.py`
-- The default intents are registered in the server's `_build_default_registry()` in `server.py`, where `refund` is a child of `order_query`
+测试集覆盖 9 类场景，从清晰简单意图到复杂表达、多意图、跨轮依赖、意图切换、槽位填充、拒识、澄清、分层调度。这 9 个场景不是拍脑袋想的，是从真实生产环境中归纳出来的。每个场景都对应一类失败模式。
 
 ---
 
-## Evaluation Metrics: 4-Tier System and 9-Scenario Test Set
+## 准确率提升，从 85% 到 99% 的八把刀
 
-### 4-Tier Metrics
+回到意图识别这块，三层瀑布已经能解决大部分问题。但生产环境中你会发现，总有那么一些边界 case，瀑布搞不定。
 
-| Tier | Metric | What It Measures |
-|------|--------|------------------|
-| 1. Top-K Accuracy | Top-1, Top-3 | Is the correct intent in the top-K? |
-| 2. Per-Intent | Per-intent accuracy | Which intents are confused with which? |
-| 3. Rejection/Clarification | 拒识准确率, 误拒率, 漏拒率, 澄清触发准确率, 澄清后收敛率 | Are the dual exits working correctly? |
-| 4. Slot Filling | 槽位准确率, 槽位召回率, 必填槽位完整率, 槽位更新准确率, 约束识别准确率 | Are parameters extracted correctly? |
+我们花了大量时间分析生产环境的失败案例，最后归纳出八类准确率问题。这八个扩展机制就是针对这八类问题的八把刀，**每把刀切一类特定失败模式**。
 
-### Benchmark Targets
+大部分默认关闭，因为它们都有成本（多意图分解除外，默认开启）。你需要哪把开哪把，或者用预设一键开一组。
 
-- **Domain-specific Agent** targets 0.99, which is the framework's target market
-- **General Agent** targets 0.85 as a baseline
+**检索式候选收窄**，意图空间一大，LLM 看着一堆选项容易犯迷糊，先用检索把候选收窄到 Top-N。
 
-### 9-Scenario Test Set
+**动态 few-shot 注入**，除了固定的静态 few-shot，再动态检索一批和当前输入最相似的历史例子。
 
-The framework includes a built-in test set covering 9 scenario types.
+**意图正交性检查**，检测意图定义之间的重叠，提供拆分和合并操作，帮你治理意图空间。
 
-1. Clear/simple intent (L1/L2 hit)
-2. Complex expression (L3 needed)
-3. Multi-intent input (decomposition)
-4. Cross-turn context dependency
-5. Intent switching
-6. Slot filling (missing required slots)
-7. Rejection (unsupported intent)
-8. Clarification (unclear intent)
-9. Hierarchical dispatch
+**真多意图分解**，区分真多意图（「推荐手机然后结账」）和流程描述（「推荐手机然后比价」），返回依赖关系和执行顺序。
 
-### Implementation
+**向量匹配兜底**，L1 代码层没命中时回退到向量相似度匹配，用纯 Python 实现的 128 维哈希向量化器，不依赖 numpy 也不依赖 LLM 就能做语义匹配。这是零成本的语义兜底，特别适合离线环境。
 
-- The metrics calculator is `MetricsCalculator` in `src/intent_recognition/evaluation/metrics.py`
-- The test set is `TestSet` in `src/intent_recognition/evaluation/test_set.py` with 9 scenario types and sample cases
-- The test runner is `TestRunner` in `src/intent_recognition/evaluation/runner.py`, which runs the test set against the pipeline and generates a report
-- The config is `EvaluationConfig` in `src/intent_recognition/config.py` with `top_k=3` and benchmark targets
+**意图复用与回滚**，跨轮继续同一任务时直接复用上一轮意图，跳过整个瀑布，但在失败信号或意图切换标记时回滚。
+
+**多识别器仲裁**，并行跑多个识别器（向量、规则、轻量 LLM），投票或加权评分做仲裁。
+
+**微调集成点**，提供训练数据导出流水线，接领域专用微调模型。
+
+还有一个实用的设计是按请求覆盖，你可以在单次请求里临时开启或关闭某个扩展，不用改全局配置，而且请求结束后自动恢复，不会泄漏给后续请求。
 
 ---
 
-## Accuracy Improvements
+## 深度迭代，六个来自真实复盘的设计决策
 
-The following optional capabilities, all default OFF except multi-intent detection which defaults ON, address eight types of intent recognition accuracy problems identified in production. Each can be enabled via config or per-request override flags on `POST /agent/intent`.
+顺着上面的再聊聊。
 
-These are the extensions we built after shipping the three-layer waterfall and watching it hit real-world edge cases. Each one solves a specific problem we encountered, and each one was designed to be independently toggleable so you only pay for what you need.
+准确率提升那八个扩展是我们在生产环境中摸爬滚打总结出来的。这六个设计决策不一样，来自跟同行的交流、被质疑后的反思、以及一次次复盘。
 
-### Problem and Solution Mapping
+跟别的工程师聊这个系统，别人问的问题、提的挑战、指出的盲点，反过来帮我们发现了很多之前没想到的设计漏洞。这六项默认全部开启，因为它们是增量式的，丰富输出而不改变既有行为。
 
-| Problem | Solution | Config |
-|---------|----------|--------|
-| Large intent space causes L2 confusion | Retrieval-based candidate narrowing | `retrieval.enable` |
-| Static few-shot insufficient | Dynamic few-shot injection | `dynamic_fewshot.dynamic_enabled` |
-| Intent boundary overlap | Intent orthogonality check | `orthogonality.enable_check` |
-| Pseudo multi-intent (process descriptions) | True multi-intent decomposition | `multi_intent.enable` |
-| Code layer misses (no keyword match) | Vector matching fallback | `vector_fallback.enable` |
-| Unnecessary re-recognition on same task | Intent reuse with rollback | `reuse_strategy.enable` |
-| Single recognizer uncertainty | Multi-recognizer arbiter | `arbiter.enable` |
-| Need for domain-specific model | Fine-tuning integration point | `fine_tuning.enable` |
+**证据分级**，每个槽位值都标注证据等级。来自当前输入或已确认事实的是「已验证」，可以直接执行硬操作（退款、支付）。来自历史或推测的是「暂定」，硬操作必须升级证据或披露假设。这就像法庭上的证据规则，你不能用道听途说来定罪。
 
-### Retrieval-Based Candidate Narrowing
+**sub_tasks 与独立意图的边界**，意图的职责是选择业务流程。只有能独立触发不同业务流程的目标才算独立意图，主流程内的步骤（比价、查配送、查参数）应该归入 sub_tasks。如果没有这个区分，「推荐手机然后比价然后查配送」会被当成三个独立意图，但其实比价和查配送只是推荐手机这个主流程里的步骤。
 
-Imagine walking into a restaurant with a 200-item menu. You'd be paralyzed. But if the waiter says, 「based on what you've said, here are 5 dishes you might like,」 suddenly choosing is easy. This mechanism does exactly this for the LLM.
+**五因子路由仲裁**，这个前面聊过了，核心就是「置信度是信号，不是概率」，以及因子优先级不能乱。
 
-Before Layer 2 sends the candidate list to the LLM, it narrows the field to Top-N using vector similarity, LLM coarse classification, or a hybrid approach. The N is dynamic too, more candidates when the intent space is large, fewer when it's small. This prevents the LLM from getting confused by too many options and improves accuracy significantly.
+**扩展评估指标**，在四层指标基础上再加 8 项细粒度指标，包括混淆矩阵、困难样本准确率、拒识准确率、澄清收敛率、槽位召回率、约束识别率、状态更新准确率。线上失败样本自动收集回灌到离线测试集，下次跑测试就能覆盖这些 case，**系统越用越强，不需要人工去捞 case**。
 
-- The config is `RetrievalConfig(enable=False, method="vector"|"llm_coarse"|"hybrid", top_n=10, dynamic_n=True)`
-- The per-request override is `enable_retrieval: true|false` on `POST /agent/intent` and `POST /recognize`
-- The implementation is in `src/intent_recognition/lightweight_llm/candidate_retriever.py`
+**方案演进方法论**，框架分三个阶段演进。v0 是单深度 LLM 暴力识别，v1-stage1 加 L2 轻量 LLM 降成本，v1-stage2 加 L1 代码层和多信号融合变成三层瀑布，v1-stage3 加高级机制（检索、动态 fewshot、向量回退、复用、仲裁），v2 加深层迭代增强（证据分级、边界、仲裁、协议）。系统自带一个方法能检查当前配置处于哪个阶段，方便你跟团队对齐进展。
 
-### Dynamic Few-Shot Injection
-
-Static few-shot examples are like a teacher who always uses the same examples regardless of what the student is struggling with. It works, but it's not optimal. This mechanism changes this by dynamically retrieving historical examples that are most similar to the current input.
-
-The mechanism uses Jaccard token overlap to find relevant past inputs from the `FewShotStore`. So if the user asks about refund policies, the few-shot examples will be about refunds, not about product recommendations. The right example at the right time makes a big difference.
-
-- The config is `DynamicFewShotConfig(dynamic_enabled=False, dynamic_top_k=3, static_kind_tag="static")`
-- The implementation is in `src/intent_recognition/lightweight_llm/dynamic_fewshot.py`
-
-### Intent Orthogonality Check
-
-When two intent definitions overlap too much, the LLM will flip-flop between them. It's like having two buttons that do almost the same thing. Users can never remember which one to press, and neither can the LLM.
-
-This detects the overlap using a similarity threshold and provides `split_intent()` and `merge_with_param()` operations to maintain a clean, orthogonal intent space. Keep your intents orthogonal, and classification accuracy goes up automatically.
-
-- The config is `OrthogonalityConfig(enable_check=False, overlap_threshold=0.7)`
-- The implementation uses `IntentRegistry.detect_overlap()`, `split_intent()`, and `merge_with_param()` in `src/intent_recognition/intent_registry.py`
-
-### True Multi-Intent Decomposition
-
-There's a huge difference between 「recommend a phone and then check out」 and 「recommend a phone and book a flight.」 The first is a process description, a single intent with multiple steps. The second is a true multi-intent request, two independent goals that each trigger a different business flow.
-
-This mechanism knows the difference. It filters out process descriptions, identifies true multi-intent requests, and returns dependency relations between sub-intents along with a topologically sorted pending list. This prevents the system from treating every 「and」 sentence as multi-intent, which would create unnecessary complexity.
-
-- The config is `MultiIntentConfig(enable=True, sequential_execution=True, filter_process_description=True)`
-- The response fields are `relations: [{src, dst, constraints}]` and `pending_intents: ["intent_a", "intent_b"]`
-- The implementation is in `src/intent_recognition/deep_llm/classifier.py` with parsing and topological sort
-
-### Vector Matching Fallback
-
-Sometimes the user says something that means the same thing but uses completely different words. The keyword matcher misses it. The regex doesn't catch it. But the meaning is the same.
-
-This adds a vector matching fallback to the code layer. It uses a 128-dim hashing vectorizer, pure Python with no numpy dependency, and computes cosine similarity against a pre-built `VectorMatchStore`. When the similarity exceeds the threshold, it catches what the keyword matcher missed. This is one of my favorite mechanisms because it adds semantic understanding to the fastest layer without any LLM calls.
-
-- The config is `VectorFallbackConfig(enable=False, similarity_threshold=0.92, top_k=1)`
-- The per-request override is `enable_vector_fallback: true|false`
-- The implementation is in `src/intent_recognition/code_layer/vector_matcher.py`
-- The source value is `"vector-fallback"` in the `source` response field
-
-### Intent Reuse with Rollback
-
-If the user said 「recommend a phone」 in turn 1 and 「make it cheaper」 in turn 2, they're still talking about phone recommendation. There's no need to re-run the entire waterfall.
-
-This reuses the previous turn's intent directly, with confidence 1.0 and source marked as 「reused.」 But here's the clever part. It rolls back when it detects failure signals or intent-switch markers like 「换个话题」 or 「不是这个.」 So it's fast when the user is continuing the same task, and smart enough to know when they've switched.
-
-- The config is `ReuseStrategyConfig(enable=False, rollback_on_failure_signal=True, rollback_on_tool_failure_count=3)`
-- The per-request override is `reuse_previous_intent: true|false`
-- The intent switch markers are 「换个话题」, 「不是这个」, 「我要问别的」, 「切换」, 「换一个」, 「不是说这个」, and 「我想问的是」
-- The implementation is in `src/intent_recognition/intent_reuse_strategy.py`
-- The source value is `"reused"` in the `source` response field
-
-### Multi-Recognizer Arbiter
-
-When one doctor isn't sure, you get a second opinion. This does the same thing for intent recognition. It runs multiple recognizers in parallel, vector, rule, lightweight LLM, and arbitrates via vote (majority wins) or weighted_score (configurable weights per recognizer).
-
-This is useful when a single recognizer is uncertain and you want cross-validation before committing to an intent. The extra cost is worth it for high-stakes classifications.
-
-- The config is `ArbiterConfig(enable=False, mode="vote"|"weighted_score", recognizers=["vector","rule","lightweight_llm"], weights={"vector":0.8,"rule":0.6,"lightweight_llm":1.0})`
-- The implementation is in `src/intent_recognition/multi_recognizer_arbiter.py`
-- The source values are `"arbiter-vote"` or `"arbiter-weighted"`
-
-### Fine-Tuning Integration Point
-
-This one is about leaving the door open. This mechanism provides a training data export pipeline in JSONL format and a `model_tier="fine_tuned"` LLM client tier. It doesn't actually train a model. It collects the data, exports it, and when you're ready to fine-tune a domain-specific model externally, the infrastructure is already there.
-
-The exported data can be used with any fine-tuning pipeline. Think of it as building the runway before you build the plane.
-
-- The config is `FineTuningConfig(enable=False, model=None)`
-- The implementation is in `src/intent_recognition/training_data_exporter.py` and `evaluate_fine_tuned()` in the evaluation runner
-- The env var is `FINE_TUNED_MODEL` for the fine-tuned model name
-
-### Per-Request Override Pattern
-
-All retrieval, vector fallback, and reuse capabilities support per-request override via the `POST /agent/intent` and `POST /recognize` request body.
-
-| Field | Type | Default | Effect |
-|-------|------|---------|--------|
-| `enable_retrieval` | `bool \| null` | `null` | Override retrieval (`null`=use config, `true`/`false`=force) |
-| `enable_vector_fallback` | `bool \| null` | `null` | Override vector fallback |
-| `reuse_previous_intent` | `bool \| null` | `null` | Override reuse |
-
-Overrides are applied to a snapshot of the pipeline config and restored after the request completes, so they do not leak across requests sharing the singleton pipeline.
-
-### Accuracy Presets
-
-The `accuracy_preset` config field (`"balanced"` by default) provides a shorthand for enabling multiple capabilities at once. Available presets are as follows.
-
-- `"balanced"` (default) means all extensions are OFF, rely on the three-layer waterfall
-- `"high_accuracy"` means enable retrieval + vector fallback + reuse for maximum accuracy, at higher cost
-- `"low_cost"` means all OFF, same as balanced but explicit
-
-## Interview Insights
-
-Six design decisions distilled from intent-recognition interview materials, resume framing, post-class exercises, and reuse templates. They complement the core architecture with evidence grading, a strict sub-task boundary, five-factor routing arbitration, extended evaluation metrics, a solution-evolution methodology, and a unified structured-output protocol.
-
-All six default ON because they are additive. They enrich output without changing existing behavior. Think of them as the polish layer that takes the system from functional to interview-ready.
-
-### Evidence Grading
-
-Here's something I find genuinely elegant. Not all slot values are equally trustworthy. 「The user just said their budget is 3000」 is a fact. 「The user's profile says they usually spend 3000」 is a guess. This tags every slot value with an evidence grade.
-
-- **`verified`** means the value is sourced from the current input, the active context, or a confirmed `KeyFact`. Hard operations like refunds and payments may proceed.
-- **`provisional`** means the value is sourced from history, user profile, speculation, or a default value. Hard operations must either upgrade the evidence through user confirmation or observation check, or disclose the assumption.
-
-And here's the key design decision. **Once a value is tagged `verified`, it stays `verified`**. You cannot downgrade it. This prevents provisional noise from overwriting confirmed facts. The upgrade path is one-way, and that's intentional.
-
-The pipeline collects evidence via `_collect_evidence()`, upgrades provisional evidence via `_upgrade_provisional_to_verified()`, and enforces the hard-op check via `_check_hard_op_evidence()` when `evidence.require_verified_for_hard_ops=True` and the intent is in `evidence.high_risk_intents`.
-
-- The config is `EvidenceConfig(enable_grading=True, require_verified_for_hard_ops=True, high_risk_intents=[])`
-- The implementation is in `IntentRecognitionPipeline._collect_evidence()` / `_upgrade_provisional_to_verified()` / `_check_hard_op_evidence()` in `src/intent_recognition/pipeline.py`
-- The models are `Evidence`, `EvidenceGrade`, and `SlotValue` in `src/intent_recognition/models.py`
-
-### sub_tasks vs independent_intents Boundary
-
-The job of an intent is to select a business flow. This is a subtle but important distinction that took me a while to fully appreciate.
-
-Comparing prices is a step within shopping, not a separate intent. It doesn't trigger a different business flow. Booking a flight IS a separate intent because it triggers a different business flow. This boundary draws this line clearly.
-
-- `independent_intents` enter multi-intent governance, including process filtering, `relations`, `pending_intents`, and sequential execution.
-- `sub_tasks` are recorded as execution steps within the main flow and do **NOT** enter `relations`, `pending_intents`, or process filtering.
-
-The deep LLM prompt (rules 6-10) and the lightweight LLM (`detect_boundary_simple()` with `_SUB_TASK_PATTERNS` / `_INDEPENDENT_MARKERS`) both enforce this boundary. Two layers of defense, making sure the distinction holds.
-
-- The config is `BoundaryConfig(enable_sub_tasks=True, strict_mode=False)`
-- The implementation is in `src/intent_recognition/deep_llm/prompts.py` (rules 6-10), `src/intent_recognition/deep_llm/classifier.py`, and `src/intent_recognition/lightweight_llm/classifier.py`
-
-### Five-Factor Routing Arbitration
-
-Confidence is a **signal**, not a probability. I can't stress this enough. When L2 confidence falls in the ambiguous zone between `clarify_threshold` and `accept_threshold`, you need more information before making a routing decision. The arbitration checks five factors in strict priority order.
-
-| # | Factor | Fail action |
-|---|--------|-------------|
-| 1 | Rule validation | adjust confidence (±0.05) |
-| 2 | Slot completeness | Clarify |
-| 3 | Hard-constraint risk (high-risk intent + provisional required slot) | Clarify |
-| 4 | Candidate gap (Top1-Top2 < threshold) | Escalate to L3 |
-| 5 | Confidence + historical accuracy | Clarify if history poor and adjusted conf < accept |
-
-The first failing factor that mandates Clarify or Escalate wins. Factor 5 reuses the multi-signal fusion score, it does not replace it.
-
-The priority order matters. Slot completeness must be checked before risk, otherwise a high-risk intent with missing slots would produce a confusing risk-related reason instead of the actionable 「missing required slots」 reason. Getting the order right is the difference between a helpful clarification and a confusing one.
-
-For L2/L3 disagreement, `arbitrate_l2_l3()` applies the following logic. L3 high-confidence plus complete slots means accept L3. Both below clarify threshold means force Clarify. Otherwise, run five-factor on L3.
-
-- The config is `ArbitrationConfig(enable_five_factor=True, candidate_gap_threshold=0.1, risk_aware_clarify=True, high_risk_intents=[])`
-- The implementation is in `src/intent_recognition/lightweight_llm/confidence_router.py` with `ArbitrationInput`, `ArbitrationDecision`, `arbitrate()`, and `arbitrate_l2_l3()`
-- The output lives in the `arbitration_breakdown` field on `IntentRecognitionResult`, separate from `signals` which is typed as `dict[str, float]`
-
-### Extended Evaluation Metrics
-
-**You can't improve what you can't measure**. This goes beyond the 4-tier metrics with 8 fine-grained metrics plus an online feedback loop.
-
-| Metric | Method | What it measures |
-|--------|--------|------------------|
-| Confusion matrix | `compute_confusion_matrix()` | N×N expected-vs-predicted |
-| Hard-sample accuracy | `compute_hard_sample_accuracy()` | Accuracy on `is_hard=True` cases |
-| Rejection accuracy | `compute_rejection_accuracy()` | `false_reject_rate`, `missed_reject_rate`, `rejection_precision` (English keys) |
-| Clarification convergence | `compute_clarification_convergence_rate()` | First-round convergence rate |
-| Slot recall | `compute_slot_recall()` | `correct_slots / expected_slots` |
-| Slot completeness | `compute_slot_completeness()` | Sessions with all required slots filled |
-| Constraint identification | `compute_constraint_identification_rate()` | `correct_constraints / total_constraints` |
-| State update accuracy | `compute_state_update_accuracy()` | Multi-turn slot update correctness |
-
-But the really cool part is the online feedback loop. Production failures collected via failure signals get fed back into the offline test set through `TestSet.import_online_samples()`. **The system literally learns from its mistakes in production** and gets better over time.
-
-- The config uses `ExtendedEvaluationConfig` which toggles each metric
-- The implementation is in `src/intent_recognition/evaluation/metrics.py`, `src/intent_recognition/evaluation/test_set.py`, and `src/intent_recognition/evaluation/runner.py`
-
-### Solution Evolution Methodology
-
-This isn't just about features. It's about telling the story of how the system evolved. Each stage solved the bottlenecks of the previous one, and understanding this progression is key to communicating system maturity.
-
-| Stage | Architecture | Key mechanisms |
-|-------|-------------|----------------|
-| **v0** | Single deep LLM, no normalization | Brute-force intent recognition |
-| **v1-stage1** | + L2 lightweight LLM | Cost reduction, confidence routing |
-| **v1-stage2** | + L1 code layer + multi-signal fusion | Three-layer waterfall, <10ms fast path |
-| **v1-stage3** | + advanced mechanisms | Retrieval, dynamic fewshot, vector fallback, reuse, arbiter, fine-tuning |
-| **v2** | + interview insights | Evidence grading, boundary, arbitration, extended eval, protocol |
-
-`TestRunner.assess_evolution_stage(config)` inspects the config and returns the current stage string. Use it to communicate maturity in interviews and to gate feature expectations.
-
-Here's a 60-second interview skeleton you can fill in as you go.
-
-> 「We model intent recognition as a ___-layer waterfall, a code layer for <10ms keyword/regex hits, a lightweight LLM for the ambiguous middle, and a deep LLM for ___ complex scenarios. Confidence is treated as a ___ (signal), so we run a five-factor ___ (arbitration) before accepting. Every slot value carries an evidence ___ (grade), verified or provisional. Hard operations require ___ (verified) evidence or must disclose assumptions. We evaluate with ___ (9) metrics including a confusion matrix and online-failure feedback loop, and the system evolves through v0 -> v1 -> v2 stages.」
-
-- The implementation is in `src/intent_recognition/evaluation/runner.py::assess_evolution_stage()`
-
-### Structured Output Protocol
-
-When modules talk to each other, they need a shared language. This defines that language with a 10-field protocol that serves as the handoff contract between normalization and intent recognition, and between intent recognition and downstream ReAct/TAO loops.
-
-| # | Field | Source | Default |
-|---|-------|--------|---------|
-| 1 | `normalized_query` | Normalization output (or raw input if skipped) | `""` on `/recognize` |
-| 2 | `intent` | Recognition result | `null` |
-| 3 | `sub_tasks` | Intra-flow steps | `[]` |
-| 4 | `independent_intents` | Multi-flow goals | `[]` |
-| 5 | `slots` | Slot extractor | `{}` |
-| 6 | `missing_slots` | Slot extractor | `[]` |
-| 7 | `hard_constraints` | Constraint extractor | `[]` |
-| 8 | `soft_constraints` | Constraint extractor | `[]` |
-| 9 | `verified_evidence` | Evidence collector | `[]` |
-| 10 | `provisional_evidence` | Evidence collector | `[]` |
-
-For backward compatibility, `sub_intents` is kept as a **deprecated alias** of `independent_intents`, synced via `model_validator(mode="after")` so old clients keep working. When you're ready to fully migrate, set `protocol.deprecate_sub_intents=True` to omit `sub_intents` from responses entirely.
-
-- The config is `ProtocolConfig(enable_structured_output=True, deprecate_sub_intents=False)`
-- The implementation is in `AgentIntentResponse` / `AgentIntentNormalizationDetail` / `RecognizeResponse` in `src/user_input_normalization/server.py`
+**统一输出协议**，10 个字段作为规范化与意图识别之间、以及意图识别与下游 ReAct 循环之间的交接契约，包括规范化后的查询、意图、子任务、独立意图、槽位、缺失槽位、硬约束、软约束、已验证证据、暂定证据。
 
 ---
 
-Let's go back to where we started.
+回到开头那个场景。
 
-You tell your Agent, 「show me the second one, something cheaper.」 The Agent freezes.
+你跟 Agent 说「那个第二个再便宜点的帮我看看」，Agent 懵了。
 
-Now you know why. It's not that the Agent is dumb. It's that this single sentence hides at least four problems. 「The second one」 is an ordinal reference with no semantics. 「Something cheaper」 is an unquantified adjective. 「Show me」 is a vague action verb. And the whole thing depends on context from previous turns. Each problem shifts the Agent's understanding a little. **Stack four of them together, and you're completely off track.**
+现在你知道为什么了。不是 Agent 蠢，是这句话里藏着至少四个问题，「那个」是指代、「第二个」是序号引用、「再便宜点」是未量化的形容词、「帮我看看」是省略了具体动作。每一个都能让 Agent 的理解偏一截，**四个叠在一起，彻底跑偏**。
 
-What XIntent does is insert **「two translators」** between the user and the LLM. The first translates human language into structured, machine-consumable input. The second uses a layered waterfall strategy to figure out what the user actually wants to do. **Most requests get resolved at the code layer, no LLM call needed, under 10 milliseconds.** Only the genuinely complex ones escalate, layer by layer, until the deep LLM catches whatever falls through.
+XIntent 做的事情，就是在用户和大模型之间，加了**「两道翻译」**。第一道把人话翻译成机器能消费的结构化输入，第二道用瀑布式的分层策略判断用户到底想干什么。**大部分请求在代码层就搞定了，不用调大模型，10 毫秒以内返回**。真正复杂的才往上走，一层一层升级，直到深度 LLM 兜底。
 
-I sometimes think about how traditional software used forms and dropdowns to constrain user input. That was **a compromise, trading expressiveness for accuracy**. The Agent era is different. Users can finally talk to machines the way they talk to people. But the cost is that the system now has to understand all that fuzzy, jumpy, context-dependent natural language on its own.
+我有时候觉得，传统软件用表单和下拉框把用户输入框得死死的，那是一种**「降低表达能力来换取准确性」的妥协**。Agent 时代不一样了，用户终于可以像跟人说话一样跟机器说话，但代价是，系统得自己去理解那些模糊、跳跃、依赖上下文的自然语言。
 
-**This isn't just a technical problem. It's a generational shift.**
+**这不是一个技术问题，是一个时代问题。**
 
-**The UI disappeared, and understanding was born.**
+**UI 消失了，理解诞生了。**
 
-This article covered the entire design process, from input normalization to the three-layer waterfall, from accuracy improvements to interview insights. If you're building an Agent and getting frustrated with intent recognition, check out the full code on GitHub at https://github.com/xiaoyesoso/XIntent .
+这篇文章聊了从输入规范化到三层瀑布、从准确率提升到深度迭代的全部设计过程。如果你也在搞 Agent，正在被意图识别折磨，可以去 GitHub 看看完整代码，地址是 https://github.com/xiaoyesoso/XIntent 。
 
-**650 tests passing**, MockLLM mode out of the box, plug in your own API key and it runs with real models.
+**650 个测试全部通过**，MockLLM 模式开箱即用，接上你自己的 API Key 就能跑真实模型。
 
-**The code is there. The thinking is there. Take it and build.**
+**代码在那，思路也在那，随你拿去用。**
