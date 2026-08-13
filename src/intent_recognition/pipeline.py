@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, Callable
 
 from user_input_normalization.llm.base import LLMClient
 
@@ -187,6 +187,7 @@ class IntentRecognitionPipeline:
         context: dict[str, Any] | None = None,
         event: str | None = None,
         dialogue_history: list[dict] | None = None,
+        stage_callback: Callable[[dict[str, Any]], None] | None = None,
     ) -> IntentRecognitionResult:
         """Run the three-layer waterfall recognition pipeline.
 
@@ -198,6 +199,11 @@ class IntentRecognitionPipeline:
             context: Additional context (page state, user profile, etc.)
             event: UI event (e.g., "click:next") for page guidance
             dialogue_history: Previous dialogue turns for deep LLM
+            stage_callback: Optional callback invoked at each layer boundary
+                with a dict describing the stage (``layer``, ``hit``/``route``,
+                ``intent``, ``confidence``). Used by streaming endpoints to
+                emit progressive updates. Default ``None`` = no callbacks,
+                behavior unchanged.
 
         Returns:
             IntentRecognitionResult with intent, slots, constraints, etc.
@@ -237,9 +243,19 @@ class IntentRecognitionPipeline:
 
         if result is not None:
             # L1 hit - fast path
+            if stage_callback is not None:
+                stage_callback({
+                    "layer": "code-layer",
+                    "hit": True,
+                    "intent": result.intent,
+                    "confidence": result.confidence,
+                })
             result = self._post_process(result, session_id, turn, text)
             self._history_store.add(session_id, result, turn)
             return result
+
+        if stage_callback is not None:
+            stage_callback({"layer": "code-layer", "hit": False})
 
         # D17: Candidate narrowing (before L2)
         candidate_intents: list | None = None
@@ -278,6 +294,14 @@ class IntentRecognitionPipeline:
             # Apply confidence routing
             route = self._confidence_router.route(result.confidence)
 
+            if stage_callback is not None:
+                stage_callback({
+                    "layer": "lightweight-llm",
+                    "intent": result.intent,
+                    "confidence": result.confidence,
+                    "route": route,
+                })
+
             if route == "accept":
                 result = self._post_process(result, session_id, turn, text)
                 self._history_store.add(session_id, result, turn)
@@ -309,6 +333,8 @@ class IntentRecognitionPipeline:
                 )
             except Exception as e:
                 logger.error(f"L3 failed: {e}")
+                if stage_callback is not None:
+                    stage_callback({"layer": "deep-llm", "hit": False, "error": str(e)})
                 # Graceful degradation: fallback to L2 result if available
                 if result is not None:
                     logger.warning("Degrading to L2 result after L3 failure")
@@ -317,6 +343,14 @@ class IntentRecognitionPipeline:
                     return result
                 # If no L2 result either, return unsupported
                 return self._reject_clarify.handle_unsupported(text)
+
+            if stage_callback is not None:
+                stage_callback({
+                    "layer": "deep-llm",
+                    "hit": l3_result.intent is not None,
+                    "intent": l3_result.intent,
+                    "confidence": l3_result.confidence,
+                })
 
             # D28 task 4.7: Three-layer result-disagreement arbitration.
             # L1 already early-returned on hit; by here L1 has missed.

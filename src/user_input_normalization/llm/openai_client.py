@@ -145,6 +145,39 @@ class OpenAICompatibleClient(LLMClient):
         response = self._client.chat.completions.create(**kwargs)
         return response.choices[0].message.content or ""
 
+    def chat_stream(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        temperature: float = 0.1,
+        max_tokens: int = 2000,
+        response_format: dict[str, Any] | None = None,
+    ):
+        """Call the LLM via OpenAI-compatible API with token streaming."""
+        messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+        kwargs: dict[str, Any] = {
+            "model": self._model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": True,
+        }
+        if response_format and response_format.get("type") == "json_object":
+            kwargs["response_format"] = {"type": "json_object"}
+
+        stream = self._client.chat.completions.create(**kwargs)
+        for chunk in stream:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            content = getattr(delta, "content", None)
+            if content:
+                yield content
+
     def embed(self, text: str, *, model: str | None = None) -> list[float]:
         """Generate embedding for text using the embedding model.
 

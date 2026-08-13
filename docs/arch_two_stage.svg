@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 360" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <defs>
+    <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8b94a3"/>
+    </marker>
+  </defs>
+  <rect width="860" height="360" fill="#0f1115" rx="12"/>
+
+  <!-- Input -->
+  <rect x="20" y="150" width="100" height="44" rx="8" fill="#1f242d" stroke="#2a313d"/>
+  <text x="70" y="177" text-anchor="middle" fill="#e6e9ef" font-size="13">用户输入</text>
+
+  <!-- Pre-normalization box -->
+  <rect x="160" y="50" width="240" height="120" rx="10" fill="#171a21" stroke="#7ee787" stroke-width="1.5"/>
+  <text x="280" y="76" text-anchor="middle" fill="#7ee787" font-size="13" font-weight="700">pre-normalization</text>
+  <text x="280" y="96" text-anchor="middle" fill="#8b94a3" font-size="11">意图识别之前运行</text>
+  <text x="180" y="118" fill="#56c66a" font-size="10">✓ 指代消解（那个→TCC方案）</text>
+  <text x="180" y="134" fill="#56c66a" font-size="10">✓ 省略补全（帮我看看→帮我看看方案）</text>
+  <text x="180" y="150" fill="#56c66a" font-size="10">✓ 术语标准化（RAG→检索增强生成）</text>
+  <text x="180" y="166" fill="#56c66a" font-size="10">✓ 病句修正 · 口语化修正</text>
+
+  <!-- Fast path -->
+  <rect x="160" y="200" width="240" height="40" rx="8" fill="#1f242d" stroke="#f0c674" stroke-width="1" stroke-dasharray="4,3"/>
+  <text x="280" y="218" text-anchor="middle" fill="#f0c674" font-size="11">快速路径 · 分类器无问题时跳过LLM</text>
+  <text x="280" y="233" text-anchor="middle" fill="#8b94a3" font-size="10">「我要退款」→ 0ms 直接返回</text>
+
+  <!-- Intent Recognition (middle) -->
+  <rect x="460" y="140" width="130" height="50" rx="8" fill="#1f242d" stroke="#d2a8ff" stroke-width="1.5"/>
+  <text x="525" y="162" text-anchor="middle" fill="#d2a8ff" font-size="12" font-weight="600">意图识别</text>
+  <text x="525" y="178" text-anchor="middle" fill="#8b94a3" font-size="10">三层瀑布</text>
+
+  <!-- Deep-normalization box -->
+  <rect x="640" y="50" width="200" height="120" rx="10" fill="#171a21" stroke="#6ea8fe" stroke-width="1.5"/>
+  <text x="740" y="76" text-anchor="middle" fill="#6ea8fe" font-size="13" font-weight="700">deep-normalization</text>
+  <text x="740" y="96" text-anchor="middle" fill="#8b94a3" font-size="11">ReAct 循环中运行</text>
+  <text x="660" y="118" fill="#6ea8fe" font-size="10">✓ 形容词量化（性价比→price_range）</text>
+  <text x="660" y="134" fill="#6ea8fe" font-size="10">✓ 外部事实消解（最便宜→工具返回）</text>
+  <text x="660" y="150" fill="#6ea8fe" font-size="10">✓ Observation 回溯</text>
+  <text x="660" y="166" fill="#8b94a3" font-size="10">需要 observation 触发</text>
+
+  <!-- Output -->
+  <rect x="640" y="200" width="200" height="44" rx="8" fill="#1f242d" stroke="#2a313d"/>
+  <text x="740" y="222" text-anchor="middle" fill="#e6e9ef" font-size="12">结构化输出</text>
+  <text x="740" y="237" text-anchor="middle" fill="#8b94a3" font-size="10">normalized_input + SPO + 证据</text>
+
+  <!-- Arrows -->
+  <line x1="120" y1="165" x2="155" y2="110" stroke="#8b94a3" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <line x1="120" y1="180" x2="155" y2="220" stroke="#f0c674" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr2)"/>
+  <line x1="400" y1="110" x2="455" y2="155" stroke="#8b94a3" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <line x1="400" y1="220" x2="455" y2="175" stroke="#f0c674" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arr2)"/>
+  <line x1="590" y1="155" x2="635" y2="110" stroke="#8b94a3" stroke-width="1.5" marker-end="url(#arr2)"/>
+  <line x1="590" y1="180" x2="635" y2="222" stroke="#8b94a3" stroke-width="1.5" marker-end="url(#arr2)"/>
+
+  <!-- Bottom labels -->
+  <text x="280" y="280" text-anchor="middle" fill="#7ee787" font-size="11" font-weight="600">能立即解决的</text>
+  <text x="525" y="280" text-anchor="middle" fill="#d2a8ff" font-size="11" font-weight="600">干净输入</text>
+  <text x="740" y="280" text-anchor="middle" fill="#6ea8fe" font-size="11" font-weight="600">需要上下文/工具的</text>
+
+  <!-- Timing annotation -->
+  <text x="425" y="320" text-anchor="middle" fill="#8b94a3" font-size="10">stage_reached: "pre" 或 "deep" · 通过 observation 参数控制</text>
+</svg>

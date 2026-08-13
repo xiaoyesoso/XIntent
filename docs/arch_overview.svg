@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 420" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+  <defs>
+    <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6ea8fe"/><stop offset="100%" stop-color="#4f8ae0"/>
+    </linearGradient>
+    <linearGradient id="g2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7ee787"/><stop offset="100%" stop-color="#56c66a"/>
+    </linearGradient>
+    <linearGradient id="g3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#d2a8ff"/><stop offset="100%" stop-color="#b07ce8"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8b94a3"/>
+    </marker>
+  </defs>
+
+  <rect width="880" height="420" fill="#0f1115" rx="12"/>
+
+  <!-- User input -->
+  <rect x="30" y="170" width="120" height="56" rx="10" fill="#1f242d" stroke="#2a313d"/>
+  <text x="90" y="195" text-anchor="middle" fill="#e6e9ef" font-size="14" font-weight="600">用户输入</text>
+  <text x="90" y="213" text-anchor="middle" fill="#8b94a3" font-size="11">「那个第二个再便宜点」</text>
+
+  <!-- Main endpoint -->
+  <rect x="200" y="160" width="140" height="76" rx="10" fill="url(#g1)" opacity="0.15" stroke="#6ea8fe" stroke-width="1.5"/>
+  <text x="270" y="190" text-anchor="middle" fill="#6ea8fe" font-size="13" font-weight="700">POST /agent/intent</text>
+  <text x="270" y="210" text-anchor="middle" fill="#8b94a3" font-size="11">主端点 · 编排两阶段</text>
+
+  <!-- Module 1: Normalization -->
+  <rect x="400" y="40" width="200" height="130" rx="12" fill="#171a21" stroke="#7ee787" stroke-width="1.5"/>
+  <text x="500" y="68" text-anchor="middle" fill="#7ee787" font-size="14" font-weight="700">模块一 · 输入规范化</text>
+  <rect x="420" y="82" width="160" height="28" rx="6" fill="#1f242d" stroke="#2a313d"/>
+  <text x="500" y="100" text-anchor="middle" fill="#e6e9ef" font-size="11">pre-normalization</text>
+  <text x="500" y="120" text-anchor="middle" fill="#56c66a" font-size="10">指代消解 · 省略补全 · 术语标准化</text>
+  <rect x="420" y="128" width="160" height="28" rx="6" fill="#1f242d" stroke="#2a313d"/>
+  <text x="500" y="146" text-anchor="middle" fill="#e6e9ef" font-size="11">deep-normalization</text>
+  <text x="500" y="166" text-anchor="middle" fill="#56c66a" font-size="10">形容词量化 · 外部事实消解</text>
+
+  <!-- Module 2: Intent Recognition -->
+  <rect x="400" y="220" width="200" height="160" rx="12" fill="#171a21" stroke="#d2a8ff" stroke-width="1.5"/>
+  <text x="500" y="248" text-anchor="middle" fill="#d2a8ff" font-size="14" font-weight="700">模块二 · 意图识别</text>
+  <rect x="420" y="260" width="160" height="26" rx="6" fill="#1f242d" stroke="#7ee787"/>
+  <text x="500" y="277" text-anchor="middle" fill="#7ee787" font-size="11">L1 代码层 (&lt;10ms, 零LLM)</text>
+  <rect x="420" y="292" width="160" height="26" rx="6" fill="#1f242d" stroke="#6ea8fe"/>
+  <text x="500" y="309" text-anchor="middle" fill="#6ea8fe" font-size="11">L2 轻量 LLM (Flash)</text>
+  <rect x="420" y="324" width="160" height="26" rx="6" fill="#1f242d" stroke="#d2a8ff"/>
+  <text x="500" y="341" text-anchor="middle" fill="#d2a8ff" font-size="11">L3 深度 LLM (Pro)</text>
+  <text x="500" y="368" text-anchor="middle" fill="#8b94a3" font-size="10">槽位填充 · 约束提取 · 证据分级</text>
+
+  <!-- Output -->
+  <rect x="680" y="170" width="160" height="56" rx="10" fill="#1f242d" stroke="#2a313d"/>
+  <text x="760" y="195" text-anchor="middle" fill="#e6e9ef" font-size="14" font-weight="600">结构化输出</text>
+  <text x="760" y="213" text-anchor="middle" fill="#8b94a3" font-size="10">intent + slots + constraints</text>
+
+  <!-- Arrows -->
+  <line x1="150" y1="198" x2="195" y2="198" stroke="#8b94a3" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="340" y1="190" x2="395" y2="105" stroke="#8b94a3" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="340" y1="210" x2="395" y2="300" stroke="#8b94a3" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="600" y1="105" x2="675" y2="185" stroke="#8b94a3" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <line x1="600" y1="300" x2="675" y2="210" stroke="#8b94a3" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- Label -->
+  <text x="360" y="180" fill="#8b94a3" font-size="10">规范化</text>
+  <text x="360" y="230" fill="#8b94a3" font-size="10">意图识别</text>
+</svg>

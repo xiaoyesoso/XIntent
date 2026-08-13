@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>XIntent Agent 对话 Demo</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #171a21;
+    --panel-2: #1f242d;
+    --border: #2a313d;
+    --text: #e6e9ef;
+    --muted: #8b94a3;
+    --accent: #6ea8fe;
+    --accent-2: #7ee787;
+    --warn: #f0c674;
+    --danger: #ff7b72;
+    --user: #2563eb;
+    --code-layer: #7ee787;
+    --lightweight-llm: #6ea8fe;
+    --deep-llm: #d2a8ff;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    overflow: hidden;
+  }
+
+  /* ---------- Sidebar ---------- */
+  .sidebar {
+    width: 290px; flex-shrink: 0; background: var(--panel);
+    border-right: 1px solid var(--border); padding: 20px;
+    overflow-y: auto; display: flex; flex-direction: column; gap: 18px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 700; }
+  .brand .logo {
+    width: 32px; height: 32px; border-radius: 8px;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    display: grid; place-items: center; color: #0f1115; font-weight: 800; font-size: 16px;
+  }
+  .brand .ver { font-size: 11px; font-weight: 500; color: var(--muted); background: var(--panel-2); padding: 2px 7px; border-radius: 10px; }
+  .side-section { display: flex; flex-direction: column; gap: 10px; }
+  .side-title { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+  .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .field input[type="text"] {
+    width: 100%; padding: 8px 10px; border-radius: 7px;
+    border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 13px; font-family: inherit;
+  }
+  .field input:focus { outline: none; border-color: var(--accent); }
+  .toggle { display: flex; align-items: center; justify-content: space-between; font-size: 13px; cursor: pointer; padding: 4px 0; }
+  .toggle .hint { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .switch { position: relative; width: 38px; height: 21px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider { position: absolute; inset: 0; cursor: pointer; background: var(--border); border-radius: 21px; transition: .2s; }
+  .slider:before { content: ""; position: absolute; height: 15px; width: 15px; left: 3px; top: 3px; background: #fff; border-radius: 50%; transition: .2s; }
+  .switch input:checked + .slider { background: var(--accent); }
+  .switch input:checked + .slider:before { transform: translateX(17px); }
+  .btn { padding: 8px 12px; border-radius: 7px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 13px; cursor: pointer; font-family: inherit; transition: .15s; }
+  .btn:hover { border-color: var(--accent); }
+  .btn.danger:hover { border-color: var(--danger); color: var(--danger); }
+  .btn-row { display: flex; gap: 8px; }
+  .btn-row .btn { flex: 1; }
+
+  /* ---------- Main ---------- */
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .topbar { padding: 14px 22px; border-bottom: 1px solid var(--border); background: var(--panel); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .topbar .title { font-size: 15px; font-weight: 600; }
+  .topbar .subtitle { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin-right: 6px; vertical-align: middle; }
+  .status-dot.ok { background: var(--accent-2); }
+  .status-dot.err { background: var(--danger); }
+
+  .chat { flex: 1; overflow-y: auto; padding: 24px 22px; display: flex; flex-direction: column; gap: 16px; }
+  .msg { display: flex; gap: 12px; max-width: 88%; }
+  .msg.user { align-self: flex-end; flex-direction: row-reverse; }
+  .avatar { width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0; display: grid; place-items: center; font-size: 14px; font-weight: 700; }
+  .msg.user .avatar { background: var(--user); color: #fff; }
+  .msg.agent .avatar { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #0f1115; }
+  .bubble { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; min-width: 0; }
+  .msg.user .bubble { background: var(--user); border-color: var(--user); color: #fff; }
+  .bubble .who { font-size: 11px; color: var(--muted); margin-bottom: 5px; }
+  .msg.user .bubble .who { color: rgba(255,255,255,.7); }
+
+  /* stage timeline */
+  .timeline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
+  .tl-chip {
+    font-size: 11px; padding: 3px 9px; border-radius: 11px;
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--muted);
+    white-space: nowrap; transition: .15s;
+  }
+  .tl-chip.active { color: var(--accent); border-color: var(--accent); }
+  .tl-chip.done { color: var(--accent-2); border-color: var(--accent-2); }
+  .tl-chip.miss { color: var(--muted); }
+  .tl-chip.code-layer.done { color: var(--code-layer); border-color: var(--code-layer); }
+  .tl-chip.lightweight-llm.done { color: var(--lightweight-llm); border-color: var(--lightweight-llm); }
+  .tl-chip.deep-llm.done { color: var(--deep-llm); border-color: var(--deep-llm); }
+  .tl-arrow { color: var(--border); font-size: 10px; }
+  .tl-spin { display: inline-block; width: 9px; height: 9px; border: 2px solid var(--accent); border-top-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; vertical-align: middle; margin-right: 4px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* reply */
+  .reply { font-size: 14px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; min-height: 1em; }
+  .reply .cursor { display: inline-block; width: 7px; height: 15px; background: var(--accent); margin-left: 2px; vertical-align: text-bottom; animation: blink 1s step-end infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .reply-empty { color: var(--muted); font-size: 13px; }
+
+  /* structured details */
+  details.det { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
+  details.det summary { cursor: pointer; font-size: 12px; color: var(--accent); list-style: none; }
+  details.det summary::-webkit-details-marker { display: none; }
+  details.det summary:before { content: "▸ "; }
+  details.det[open] summary:before { content: "▾ "; }
+  .headline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+  .intent-name { font-size: 14px; font-weight: 700; }
+  .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 600; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); }
+  .badge.code-layer { color: var(--code-layer); border-color: var(--code-layer); }
+  .badge.lightweight-llm { color: var(--lightweight-llm); border-color: var(--lightweight-llm); }
+  .badge.deep-llm { color: var(--deep-llm); border-color: var(--deep-llm); }
+  .badge.warn { color: var(--warn); border-color: var(--warn); }
+  .badge.danger { color: var(--danger); border-color: var(--danger); }
+  .badge.muted { color: var(--muted); }
+  .kv-grid { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 8px 0; }
+  .kv-grid .k { color: var(--muted); font-size: 12px; }
+  .kv-grid .v { font-size: 12px; word-break: break-word; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .chip { font-size: 11px; padding: 3px 9px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--border); }
+  .chip.verified { color: var(--accent-2); border-color: var(--accent-2); }
+  .chip.provisional { color: var(--warn); border-color: var(--warn); }
+  .slot-list { display: flex; flex-direction: column; gap: 5px; margin: 6px 0; }
+  .slot-item { font-size: 12px; padding: 5px 9px; border-radius: 7px; background: var(--panel-2); border: 1px solid var(--border); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .slot-item .sk { color: var(--muted); }
+  .slot-item .sv { color: var(--text); font-weight: 600; }
+  .missing { color: var(--warn); font-size: 12px; }
+  .small-list { font-size: 12px; color: var(--text); margin: 4px 0; padding-left: 16px; }
+  .small-list li { margin: 2px 0; }
+  pre.json { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 10px; font-size: 11px; overflow-x: auto; margin: 6px 0; color: var(--muted); max-height: 240px; overflow-y: auto; }
+  .resp-meta { font-size: 11px; color: var(--muted); margin-top: 8px; }
+  .resp-meta span { margin-right: 12px; }
+  .err-line { color: var(--danger); font-size: 13px; margin-top: 6px; }
+
+  .empty-hint { text-align: center; color: var(--muted); font-size: 13px; margin-top: 40px; line-height: 1.8; }
+  .empty-hint code { background: var(--panel); padding: 2px 7px; border-radius: 5px; border: 1px solid var(--border); font-size: 12px; }
+
+  /* composer */
+  .composer { border-top: 1px solid var(--border); background: var(--panel); padding: 14px 22px 18px; }
+  .examples { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }
+  .ex-chip { font-size: 12px; padding: 5px 11px; border-radius: 14px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); cursor: pointer; transition: .15s; }
+  .ex-chip:hover { color: var(--accent); border-color: var(--accent); }
+  .input-row { display: flex; gap: 10px; align-items: flex-end; }
+  .input-row textarea { flex: 1; resize: none; min-height: 44px; max-height: 140px; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 14px; font-family: inherit; line-height: 1.5; }
+  .input-row textarea:focus { outline: none; border-color: var(--accent); }
+  .send-btn { padding: 0 20px; height: 44px; border-radius: 10px; border: none; background: var(--accent); color: #0f1115; font-size: 14px; font-weight: 700; cursor: pointer; transition: .15s; white-space: nowrap; }
+  .send-btn:hover { filter: brightness(1.08); }
+  .send-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+  ::-webkit-scrollbar { width: 9px; height: 9px; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 8px; }
+  ::-webkit-scrollbar-thumb:hover { background: #3a4250; }
+
+  @media (max-width: 760px) {
+    body { flex-direction: column; }
+    .sidebar { width: 100%; max-height: 42vh; border-right: none; border-bottom: 1px solid var(--border); }
+  }
+</style>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">X</div>
+      <div>XIntent<span class="ver" id="verTag">v?</span></div>
+    </div>
+    <div class="side-section">
+      <div class="side-title">后端连接</div>
+      <div class="field"><label>API Base URL（留空 = 同源）</label><input type="text" id="baseUrl" placeholder="http://localhost:8000" /></div>
+      <button class="btn" id="checkHealth">检查连通性</button>
+    </div>
+    <div class="side-section">
+      <div class="side-title">会话</div>
+      <div class="field"><label>Session ID</label><input type="text" id="sessionId" /></div>
+      <div class="field"><label>User ID（可选）</label><input type="text" id="userId" placeholder="demo-user" /></div>
+      <div class="btn-row">
+        <button class="btn" id="newSession">新建会话</button>
+        <button class="btn danger" id="clearChat">清空对话</button>
+      </div>
+    </div>
+    <div class="side-section">
+      <div class="side-title">流水线开关</div>
+      <label class="toggle"><span>跳过规范化<div class="hint">skip_normalization</div></span><span class="switch"><input type="checkbox" id="optSkipNorm" /><span class="slider"></span></span></label>
+      <label class="toggle"><span>检索式候选收窄<div class="hint">D17 enable_retrieval</div></span><span class="switch"><input type="checkbox" id="optRetrieval" /><span class="slider"></span></span></label>
+      <label class="toggle"><span>向量匹配兜底<div class="hint">D21 enable_vector_fallback</div></span><span class="switch"><input type="checkbox" id="optVector" /><span class="slider"></span></span></label>
+      <label class="toggle"><span>意图复用回滚<div class="hint">D22 reuse_previous_intent</div></span><span class="switch"><input type="checkbox" id="optReuse" /><span class="slider"></span></span></label>
+    </div>
+    <div class="side-section" style="margin-top:auto;">
+      <div class="side-title">说明</div>
+      <div style="font-size:12px;color:var(--muted);line-height:1.7;">
+        每次发送调用 <code style="color:var(--accent)">POST /agent/chat</code>（SSE 流式）：
+        先逐层流式输出意图识别进展，再流式生成 Agent 回复。同 session 跨轮累积槽位。
+      </div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div class="topbar">
+      <div>
+        <div class="title">Agent 对话 Demo（流式）</div>
+        <div class="subtitle">规范化 → 三层意图识别（流式进展）→ Agent 回复（流式生成）</div>
+      </div>
+      <div style="font-size:12px;color:var(--muted);"><span class="status-dot" id="dot"></span><span id="backendLabel">未检测</span></div>
+    </div>
+
+    <div class="chat" id="chat">
+      <div class="empty-hint" id="emptyHint">
+        在下方输入消息开始对话，例如：<br />
+        <code>我要退款</code> &nbsp; <code>帮我推荐一款3000元以内的手机</code> &nbsp; <code>第二个适合生产吗？</code>
+      </div>
+    </div>
+
+    <div class="composer">
+      <div class="examples">
+        <span class="ex-chip">我要退款</span>
+        <span class="ex-chip">帮我推荐一款3000元以内的手机</span>
+        <span class="ex-chip">预算可以到4000</span>
+        <span class="ex-chip">第二个适合生产吗？</span>
+        <span class="ex-chip">帮我推荐更有性价比的牛仔裤</span>
+        <span class="ex-chip">继续</span>
+      </div>
+      <div class="input-row">
+        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行…"></textarea>
+        <button class="send-btn" id="send">发送</button>
+      </div>
+    </div>
+  </main>
+
+<script>
+"use strict";
+let turn = 0;
+const $ = (id) => document.getElementById(id);
+const chat = $("chat");
+const input = $("input");
+const sendBtn = $("send");
+
+const newSessionId = () => "demo-" + Math.random().toString(36).slice(2, 10);
+$("sessionId").value = newSessionId();
+$("userId").value = "demo-user";
+
+const baseUrl = () => $("baseUrl").value.trim().replace(/\/+$/, "");
+
+async function checkHealth() {
+  const label = $("backendLabel"), dot = $("dot");
+  label.textContent = "检测中…"; dot.className = "status-dot";
+  try {
+    const j = await (await fetch(`${baseUrl()}/health`)).json();
+    label.textContent = `${j.llm_backend || "ok"} · v${j.version}`;
+    dot.className = "status-dot ok"; $("verTag").textContent = "v" + j.version;
+  } catch (e) { label.textContent = "无法连接"; dot.className = "status-dot err"; }
+}
+$("checkHealth").addEventListener("click", checkHealth);
+checkHealth();
+
+const scrollToBottom = () => { chat.scrollTop = chat.scrollHeight; };
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+const pct = (v) => (typeof v === "number") ? Math.round(v * 100) + "%" : "—";
+const fmtMs = (ms) => {
+  if (typeof ms !== "number") return "";
+  if (ms >= 1000) return (ms / 1000).toFixed(1) + "s";
+  return ms + "ms";
+};
+
+function addUserMsg(text) {
+  const empty = $("emptyHint"); if (empty) empty.remove();
+  const el = document.createElement("div");
+  el.className = "msg user";
+  el.innerHTML = `<div class="avatar">我</div><div class="bubble"><div class="who">用户 · turn ${turn}</div>${escapeHtml(text)}</div>`;
+  chat.appendChild(el); scrollToBottom();
+}
+
+// ---- stage timeline ----
+const STAGE_DEFS = [
+  { key: "normalizing",   label: "规范化" },
+  { key: "normalized",    label: "规范化✓" },
+  { key: "code-layer",    label: "代码层" },
+  { key: "lightweight-llm", label: "轻量LLM" },
+  { key: "deep-llm",      label: "深度LLM" },
+];
+
+function createAgentBubble() {
+  const el = document.createElement("div");
+  el.className = "msg agent";
+  el.innerHTML = `<div class="avatar">AI</div><div class="bubble">
+    <div class="timeline" id="tl"></div>
+    <div class="reply reply-empty" id="reply">等待识别…</div>
+    <div class="det-wrap" id="detWrap" style="display:none"></div>
+  </div>`;
+  chat.appendChild(el); scrollToBottom();
+  return {
+    el,
+    tl: el.querySelector("#tl"),
+    reply: el.querySelector("#reply"),
+    detWrap: el.querySelector("#detWrap"),
+  };
+}
+
+function setStage(tl, stage, status, extra) {
+  // status: active | done | miss
+  let chip = tl.querySelector(`[data-stage="${stage}"]`);
+  if (!chip) {
+    chip = document.createElement("span");
+    chip.className = "tl-chip";
+    chip.dataset.stage = stage;
+    const def = STAGE_DEFS.find((s) => s.key === stage);
+    chip.textContent = def ? def.label : stage;
+    // append arrow before next chip if not first
+    if (tl.children.length > 0) {
+      const arrow = document.createElement("span");
+      arrow.className = "tl-arrow"; arrow.textContent = "→";
+      tl.appendChild(arrow);
+    }
+    tl.appendChild(chip);
+  }
+  chip.classList.remove("active", "done", "miss");
+  if (status) chip.classList.add(status);
+  if (extra) chip.textContent = extra;
+  scrollToBottom();
+}
+
+function markEarlierDone(tl, upToKey) {
+  // mark all chips before upToKey as done (if still active)
+  const keys = STAGE_DEFS.map((s) => s.key);
+  const idx = keys.indexOf(upToKey);
+  for (const k of keys.slice(0, idx)) {
+    const c = tl.querySelector(`[data-stage="${k}"]`);
+    if (c && c.classList.contains("active")) {
+      c.classList.remove("active");
+      if (k === "normalizing") c.classList.add("done");
+    }
+  }
+}
+
+// ---- structured details rendering ----
+function sourceBadge(source) {
+  const s = String(source || "");
+  let cls = "badge muted";
+  if (s === "code-layer") cls = "badge code-layer";
+  else if (s === "lightweight-llm") cls = "badge lightweight-llm";
+  else if (s === "deep-llm") cls = "badge deep-llm";
+  return `<span class="${cls}">${s || "—"}</span>`;
+}
+
+function renderSlots(slots, verified, provisional) {
+  if (!slots || Object.keys(slots).length === 0)
+    return `<div class="kv-grid"><span class="k">槽位</span><span class="v" style="color:var(--muted)">（无）</span></div>`;
+  const evMap = {};
+  for (const e of (provisional || [])) if (e && e.content) evMap[e.content] = "p";
+  const items = Object.entries(slots).map(([k, v]) => {
+    const tag = (verified || []).some((e) => e && e.content && e.content.includes(k)) ? `<span class="chip verified">verified</span>` : "";
+    return `<div class="slot-item"><span class="sk">${escapeHtml(k)}</span><span class="sv">${escapeHtml(JSON.stringify(v))}</span>${tag}</div>`;
+  });
+  return `<div class="slot-list">${items.join("")}</div>`;
+}
+
+function renderConstraints(label, list) {
+  if (!list || !list.length) return "";
+  const items = list.map((c) => `<li>${escapeHtml(typeof c === "string" ? c : (c.text || c.value || JSON.stringify(c)))}</li>`).join("");
+  return `<div class="kv-grid"><span class="k">${label}</span><span class="v"><ul class="small-list">${items}</ul></span></div>`;
+}
+
+function renderChips(label, list, cls) {
+  if (!list || !list.length) return "";
+  return `<div class="kv-grid"><span class="k">${label}</span><span class="v"><div class="chips">${list.map((x) => `<span class="chip ${cls || ""}">${escapeHtml(x)}</span>`).join("")}</div></span></div>`;
+}
+
+function renderNormalization(norm) {
+  if (!norm) return `<div class="kv-grid"><span class="k">规范化</span><span class="v" style="color:var(--muted)">已跳过</span></div>`;
+  const rows = [`<div class="kv-grid"><span class="k">规范化输入</span><span class="v">${escapeHtml(norm.normalized_input || "")}</span></div>`];
+  if (norm.stage_reached) rows.push(`<div class="kv-grid"><span class="k">阶段</span><span class="v">${escapeHtml(norm.stage_reached)}</span></div>`);
+  if (norm.classification_tags && norm.classification_tags.length) rows.push(renderChips("问题分类", norm.classification_tags));
+  for (const [label, key] of [["指代消解","pronoun_resolutions"],["术语映射","term_mappings"],["判断词量化","quantifiable_adjectives"],["省略补全","completions"]]) {
+    if (norm[key] && norm[key].length) rows.push(`<div class="kv-grid"><span class="k">${label}</span><span class="v"><ul class="small-list">${norm[key].map((p)=>`<li>${escapeHtml(JSON.stringify(p))}</li>`).join("")}</ul></span></div>`);
+  }
+  if (norm.paused_for_clarification && norm.clarification) rows.push(`<div class="kv-grid"><span class="k">规范化澄清</span><span class="v" style="color:var(--warn)">${escapeHtml(JSON.stringify(norm.clarification))}</span></div>`);
+  return rows.join("");
+}
+
+function renderStructuredDetails(d, elapsed) {
+  const paused = d.paused_at_normalization;
+  const needClar = d.need_clarification;
+  const rejected = !!d.rejection_reason;
+  const parts = [];
+
+  if (paused) {
+    parts.push(`<div class="headline"><span class="intent-name" style="color:var(--warn)">规范化暂停</span><span class="badge warn">paused_at_normalization</span></div>`);
+  } else if (rejected) {
+    parts.push(`<div class="headline"><span class="intent-name" style="color:var(--danger)">拒识</span>${sourceBadge(d.source)}<span class="badge danger">rejected</span></div>`);
+    parts.push(`<div style="color:var(--danger);font-size:13px;">${escapeHtml(d.rejection_reason)}</div>`);
+  } else if (needClar) {
+    parts.push(`<div class="headline"><span class="intent-name" style="color:var(--warn)">需要澄清</span>${sourceBadge(d.source)}<span class="badge warn">clarify</span></div>`);
+    parts.push(`<div style="color:var(--warn);font-size:13px;">${escapeHtml(d.clarification_question || "请补充更多信息")}</div>`);
+  } else if (d.intent) {
+    parts.push(`<div class="headline"><span class="intent-name">${escapeHtml(d.intent)}</span>${sourceBadge(d.source)}<span class="badge">置信度 ${pct(d.confidence)}</span><span class="badge muted">Layer ${d.layer_reached ?? 0}</span></div>`);
+  } else {
+    parts.push(`<div class="headline"><span class="intent-name" style="color:var(--muted)">未识别意图</span>${sourceBadge(d.source)}</div>`);
+  }
+
+  if (!paused && !rejected) {
+    parts.push(renderSlots(d.slots, d.verified_evidence, d.provisional_evidence));
+    if (d.missing_slots && d.missing_slots.length) parts.push(`<div class="missing">缺失必填槽位：${d.missing_slots.map(escapeHtml).join("、")}</div>`);
+    parts.push(renderConstraints("硬约束", d.hard_constraints));
+    parts.push(renderConstraints("软约束", d.soft_constraints));
+    parts.push(renderChips("sub_tasks", d.sub_tasks, "chip"));
+    parts.push(renderChips("independent_intents", d.independent_intents || d.sub_intents, "chip slot"));
+    if (d.pending_intents && d.pending_intents.length) parts.push(renderChips("pending_intents", d.pending_intents, "chip"));
+    if (d.assumptions && d.assumptions.length) parts.push(`<div class="kv-grid"><span class="k">披露假设</span><span class="v"><ul class="small-list">${d.assumptions.map((a)=>`<li>${escapeHtml(a)}</li>`).join("")}</ul></span></div>`);
+    if (d.intent_switched) parts.push(`<div class="kv-grid"><span class="k">意图切换</span><span class="v">${escapeHtml(d.previous_intent || "—")} → ${escapeHtml(d.intent || "—")}</span></div>`);
+  }
+
+  parts.push(`<div class="resp-meta"><span>⏱ ${elapsed}ms</span><span>pipeline: ${(d.pipeline_path || []).join(" → ") || "—"}</span></div>`);
+  parts.push(`<details class="det"><summary>原始 JSON</summary><pre class="json">${escapeHtml(JSON.stringify(d, null, 2))}</pre></details>`);
+  return parts.join("");
+}
+
+function updateTimingBox(detWrap, t) {
+  const box = detWrap.querySelector("#timingBox");
+  if (!box) return;
+  const total = t.total;
+  // Post-processing = recognition total - sum of layer times (slot/constraint extraction LLM calls)
+  const layerSum = [t.codeLayer, t.lightweightLlm, t.deepLlm].reduce((a, v) => a + (v || 0), 0);
+  const postMs = (t.recog !== null && layerSum > 0) ? Math.max(0, t.recog - layerSum) : null;
+  const rows = [
+    ["规范化", t.normalize],
+    ["代码层", t.codeLayer],
+    ["轻量LLM", t.lightweightLlm],
+    ["深度LLM", t.deepLlm],
+    ["后处理(槽位/约束)", postMs],
+    ["意图识别总计", t.recog],
+    ["回复首字(TTFR)", t.ttfr],
+    ["回复生成", t.reply],
+    ["总耗时", t.total],
+  ].filter(([, v]) => v !== null && v !== undefined);
+  if (!rows.length) { box.innerHTML = ""; return; }
+  const items = rows.map(([label, v]) => {
+    const ratio = (total && v !== total) ? ` · ${Math.round((v / total) * 100)}%` : "";
+    const cls = (v > 5000) ? ' style="color:var(--warn)"' : (v > 10000 ? ' style="color:var(--danger)"' : "");
+    return `<div class="kv-grid"><span class="k">${label}</span><span class="v"${cls}>${fmtMs(v)}${ratio}</span></div>`;
+  }).join("");
+  box.innerHTML = `<div class="side-title" style="margin-top:10px;">阶段耗时</div>${items}`;
+}
+
+// ---- SSE send ----
+async function send(text) {
+  text = (text || "").trim();
+  if (!text) return;
+  turn += 1;
+  addUserMsg(text);
+
+  const body = {
+    raw_input: text,
+    session_id: $("sessionId").value.trim() || newSessionId(),
+    turn: turn,
+  };
+  if ($("userId").value.trim()) body.user_id = $("userId").value.trim();
+  if ($("optSkipNorm").checked) body.skip_normalization = true;
+  if ($("optRetrieval").checked) body.enable_retrieval = true;
+  if ($("optVector").checked) body.enable_vector_fallback = true;
+  if ($("optReuse").checked) body.reuse_previous_intent = true;
+
+  const { tl, reply, detWrap } = createAgentBubble();
+  sendBtn.disabled = true;
+  const t0 = performance.now();
+  let replyText = "";
+  let intentDone = false;
+  const timings = { normalize: null, codeLayer: null, lightweightLlm: null, deepLlm: null, recog: null, reply: null, ttfr: null, total: null };
+
+  const handle = (evt) => {
+    if (!evt) return;
+    switch (evt.type) {
+      case "stage": {
+        const s = evt.stage;
+        const ms = fmtMs(evt.elapsed_ms);
+        if (s === "normalizing") { setStage(tl, "normalizing", "active"); markEarlierDone(tl, "normalizing"); }
+        else if (s === "normalized") {
+          timings.normalize = evt.elapsed_ms;
+          setStage(tl, "normalizing", "done");
+          setStage(tl, "normalized", "done", evt.paused ? "规范化暂停" : `规范化✓ ${ms}`);
+          if (evt.paused) setStage(tl, "normalized", "miss", "规范化暂停");
+        }
+        else if (s === "code-layer") {
+          timings.codeLayer = evt.elapsed_ms;
+          if (evt.hit) { setStage(tl, "code-layer", "done", `代码层✓ ${evt.intent || ""} ${pct(evt.confidence)} ${ms}`); }
+          else { setStage(tl, "code-layer", "miss", `代码层✗ ${ms}`); }
+        }
+        else if (s === "lightweight-llm") {
+          timings.lightweightLlm = evt.elapsed_ms;
+          setStage(tl, "lightweight-llm", "done", `轻量LLM ${evt.intent || "?"} ${pct(evt.confidence)} (${evt.route || ""}) ${ms}`);
+        }
+        else if (s === "deep-llm") {
+          timings.deepLlm = evt.elapsed_ms;
+          setStage(tl, "deep-llm", "done", `深度LLM ${evt.intent || "?"} ${pct(evt.confidence)} ${ms}`);
+        }
+        break;
+      }
+      case "intent": {
+        intentDone = true;
+        timings.recog = evt.recog_ms;
+        const elapsed = Math.round(performance.now() - t0);
+        detWrap.style.display = "block";
+        detWrap.innerHTML = `<details class="det" open><summary>意图识别详情</summary>${renderStructuredDetails(evt.data, elapsed)}<div id="timingBox"></div></details>`;
+        updateTimingBox(detWrap, timings);
+        // If still no reply text and a clarification/rejection, show a placeholder
+        if (!replyText) {
+          if (evt.data.paused_at_normalization || evt.data.need_clarification) {
+            reply.classList.remove("reply-empty");
+            reply.innerHTML = `<span class="tl-spin"></span>生成回复中…`;
+          }
+        }
+        scrollToBottom();
+        break;
+      }
+      case "reply_start": {
+        timings.ttfr = evt.ttfr_ms;
+        updateTimingBox(detWrap, timings);
+        break;
+      }
+      case "reply_delta": {
+        if (reply.classList.contains("reply-empty")) { reply.classList.remove("reply-empty"); reply.textContent = ""; }
+        replyText += evt.delta;
+        reply.innerHTML = escapeHtml(replyText) + '<span class="cursor"></span>';
+        scrollToBottom();
+        break;
+      }
+      case "done": {
+        timings.reply = evt.reply_ms;
+        timings.ttfr = evt.ttfr_ms;
+        timings.total = evt.total_ms;
+        if (reply.classList.contains("reply-empty")) { reply.classList.remove("reply-empty"); }
+        if (!replyText && evt.reply) { replyText = evt.reply; }
+        reply.textContent = replyText || "（无回复）";
+        updateTimingBox(detWrap, timings);
+        scrollToBottom();
+        break;
+      }
+      case "error": {
+        if (reply.classList.contains("reply-empty")) { reply.classList.remove("reply-empty"); reply.textContent = ""; }
+        reply.innerHTML = (replyText ? escapeHtml(replyText) + "<br>" : "") + `<span class="err-line">⚠ ${escapeHtml(evt.message || "未知错误")}</span>`;
+        break;
+      }
+    }
+  };
+
+  try {
+    const resp = await fetch(`${baseUrl()}/agent/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!resp.ok) {
+      let msg = `HTTP ${resp.status}`;
+      try { const j = await resp.json(); msg = j.detail || msg; } catch (_) {}
+      handle({ type: "error", message: msg });
+      return;
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf("\n\n")) !== -1) {
+        const raw = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        let dataStr = "";
+        for (const line of raw.split("\n")) {
+          if (line.startsWith("data: ")) dataStr += line.slice(6);
+          else if (line.startsWith("data:")) dataStr += line.slice(5);
+        }
+        if (dataStr) {
+          try { handle(JSON.parse(dataStr)); } catch (e) { /* skip malformed */ }
+        }
+      }
+    }
+  } catch (e) {
+    handle({ type: "error", message: "请求失败：" + e.message + "（检查后端是否启动 / Base URL 是否正确）" });
+  } finally {
+    sendBtn.disabled = false;
+    input.focus();
+  }
+}
+
+// ---- events ----
+sendBtn.addEventListener("click", () => {
+  const t = input.value;
+  if (t.trim()) { send(t); input.value = ""; autosize(); }
+});
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendBtn.click(); }
+});
+function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 140) + "px"; }
+input.addEventListener("input", autosize);
+document.querySelectorAll(".ex-chip").forEach((chip) => {
+  chip.addEventListener("click", () => { input.value = chip.textContent; autosize(); input.focus(); });
+});
+$("newSession").addEventListener("click", () => { $("sessionId").value = newSessionId(); turn = 0; input.focus(); });
+$("clearChat").addEventListener("click", () => {
+  chat.innerHTML = `<div class="empty-hint" id="emptyHint">在下方输入消息开始对话。</div>`;
+  turn = 0;
+});
+</script>
+</body>
+</html>

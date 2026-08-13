@@ -55,6 +55,7 @@ class PipelineConfig:
     enable_deep_normalization: bool = True
     enable_vocab_table: bool = True
     enable_attribute_resolution: bool = True
+    skip_llm_for_clean_input: bool = True  # Skip LLM call when classifier detects no problems
 
 
 @dataclass

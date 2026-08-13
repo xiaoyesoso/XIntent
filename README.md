@@ -1,152 +1,171 @@
-# XIntent
+# XIntent 意图框架
 
-> [中文文档](README.zh-CN.md)
+> [English](README.en.md)
 
-XIntent is an agent intent framework with a single unified pipeline that turns raw user input into a structured intent + slots + constraints. The main endpoint `POST /agent/intent` orchestrates the full flow end-to-end: it internally runs **user input normalization** (transform messy input into structured output) and then **three-layer intent recognition** (Code Layer → Lightweight LLM → Deep LLM waterfall with slot filling and rejection/clarification). Sub-endpoints `/normalize` and `/recognize` are also exposed for debugging or single-stage use.
+XIntent 是一个 Agent 意图框架，提供**统一主接口** `POST /agent/intent` 端到端将用户原始输入转化为结构化的意图 + 槽位 + 约束。主接口内部串起两个互补模块：**用户输入规范化**（将混乱输入转为结构化输出）与 **三层意图识别**（代码层 → 轻量 LLM → 深度 LLM 瀑布式架构，带槽位填充和拒识/澄清）。子接口 `/normalize` 与 `/recognize` 保留供调试或单阶段使用。
 
-## Overview
+## 简介
 
-Solving two problems in Agent pipelines:
-1. **"Can't understand the input"** — Agents fail on inputs like "that one", "the second one", "best value", "a bit more advanced". The normalization module covers six categories of input problems: anaphora, missing, expression, semantic, subjective, external fact.
-2. **"Don't know what the user wants"** — A single LLM call for intent recognition is neither cheap nor reliable. The intent recognition module uses a three-layer waterfall architecture that escalates only when needed, with slot filling, hard/soft constraint extraction, and rejection/clarification dual exits.
+解决 Agent 流水线中的两个核心问题：
+1. **"听不懂输入"** — Agent 连"那个""第二个""最划算""再高级一点"都听不懂。规范化模块覆盖六大类输入问题：指代、缺失、表达、词义、主观判断、外部事实。
+2. **"不知道用户要做什么"** — 单次大模型调用做意图识别既不便宜也不可靠。意图识别模块采用三层瀑布式架构，按需逐层升级，带槽位填充、硬/软约束分离、拒识/澄清双出口。
+
+![XIntent Agent 对话 Demo](docs/20260813211217.jpg)
 
 ```
-                                 POST /agent/intent (main endpoint)
+                                POST /agent/intent（主接口）
                                          │
                                          ▼
-User Input ──► [Normalization] ──► [Intent Recognition] ──► { intent, slots, constraints }
-                (internal)          (3-layer waterfall)         unified response
+用户输入 ──► [输入规范化] ──► [意图识别] ──► { intent, slots, constraints }
+              （内部）         （三层瀑布）        统一响应
                                          │
                                          ▼
-                                Prompt/Spec -> ReAct/TAO Loop -> Output
+                              Prompt/Spec 加载 -> ReAct/TAO 循环 -> 输出
 ```
 
-## Architecture
+## 架构
 
-### Main Endpoint: `POST /agent/intent` (orchestrator)
+### 主接口：`POST /agent/intent`（编排器）
 
-End-to-end pipeline that orchestrates both modules in one call:
+端到端编排两个模块的完整流水线：
 
-1. **Normalization (internal)**: runs the two-stage normalization pipeline on the raw input. If normalization pauses for clarification, the endpoint returns early with `intent=null` and `paused_at_normalization=true`.
-2. **Intent recognition**: feeds the normalized text into the three-layer waterfall with slot filling and rejection/clarification dual exits.
-3. **Unified response**: returns intent + slots + constraints at the top level, plus the full normalization detail nested under `normalization`, plus pipeline meta (`pipeline_path`, `raw_input`, `normalized_input`).
+1. **规范化（内部）**：对原始输入跑两阶段规范化流水线。若规范化阶段暂停等待澄清，主接口直接返回 `intent=null` 且 `paused_at_normalization=true`。
+2. **意图识别**：将规范化后的文本送入三层瀑布，带槽位填充和拒识/澄清双出口。
+3. **统一响应**：顶层返回意图 + 槽位 + 约束，`normalization` 字段嵌套完整规范化详情，并附流水线元信息（`pipeline_path`、`raw_input`、`normalized_input`）。
 
-A `skip_normalization` flag allows callers to bypass normalization when the input is already normalized.
+通过 `skip_normalization=true` 可跳过规范化阶段（输入已规范化时使用）。
 
-### Module 1: User Input Normalization (two-stage pipeline)
+### 模块一：用户输入规范化（两阶段流水线）
 
-- **pre-normalization** (before intent recognition): pronoun resolution, ellipsis completion, sentence correction, term standardization, structured output, completeness check
-- **deep-normalization** (inside ReAct loop): adjective quantification, external fact resolution, observation-based re-resolution
+- **pre-normalization**（意图识别之前）：指代消解、省略补全、病句修正、术语标准化、结构化输出、完整性校验
+- **deep-normalization**（ReAct 循环中）：判断词量化、外部事实消解、依赖 Observation 回溯的消解
 
-### Module 2: Intent Recognition (three-layer waterfall)
+### 模块二：意图识别（三层瀑布式）
 
-- **Layer 1 - Code Layer**: page guidance + keyword/regex + rule engine. Zero LLM calls, < 10ms. Returns first match or escalates.
-- **Layer 2 - Lightweight LLM**: Flash/Mini model with confidence routing (>=0.85 accept, 0.6-0.85 clarify, <0.6 escalate). Multi-signal fusion of LLM confidence + rule match + vector similarity + historical accuracy.
-- **Layer 3 - Deep LLM**: deep reasoning model for 5 complex scenarios — complex expressions, cross-turn context, intent switching, multi-intent decomposition, implicit info completion.
-- **Slot Filling**: parameter extraction, hard/soft constraint separation, cross-turn accumulation with latest-wins and conflict detection.
-- **Rejection / Clarification**: unsupported intent → rejection with reason; unclear intent → clarification question; next-turn implicit failure signal detection.
-- **Accuracy Improvements (D17-D24, all optional, default OFF)**: retrieval-based candidate narrowing (D17), dynamic few-shot injection (D18), intent orthogonality check (D19), true multi-intent decomposition (D20), vector matching fallback (D21), intent reuse with rollback (D22), multi-recognizer arbiter (D23), fine-tuning integration point (D24). See [Technical Principles](docs/TECHNICAL_PRINCIPLES.md) for details.
-- **Interview Insights (D26-D31, all default ON - additive)**: evidence grading with verified/provisional levels (D26), sub_tasks vs independent_intents boundary (D27), five-factor routing arbitration (D28), extended evaluation metrics with online feedback loop (D29), v0/v1/v2 solution evolution methodology (D30), 10-field structured output protocol as normalization-to-recognition handoff contract (D31). See [Technical Principles](docs/TECHNICAL_PRINCIPLES.md) for details.
+- **Layer 1 - 代码层**：页面引导 + 关键字/正则 + 规则引擎。零 LLM 调用，< 10ms。返回首个匹配或升级。
+- **Layer 2 - 轻量 LLM**：Flash/Mini 模型 + 置信度路由（>=0.85 接受，0.6-0.85 澄清，<0.6 升级）。多信号融合：LLM 置信度 + 规则匹配 + 向量相似度 + 历史准确率。
+- **Layer 3 - 深度 LLM**：深度推理模型，处理五类复杂场景 — 复杂表达、跨轮上下文、意图切换、多意图分解、隐式信息补全。
+- **Slot Filling**：参数抽取、硬/软约束分离、跨轮累积（latest-wins + 冲突检测）。
+- **拒识 / 澄清**：不支持意图 → 拒识并说明原因；不清晰意图 → 澄清提问；下一轮隐式失败信号检测。
+- **准确率提升（D17-D24，全部可选，默认关闭）**：检索式候选收窄（D17）、动态 few-shot 注入（D18）、意图正交性检查（D19）、真正的多意图分解（D20）、向量匹配兜底（D21）、意图复用与回滚（D22）、多识别器仲裁（D23）、微调集成点（D24）。详见[技术原理](docs/TECHNICAL_PRINCIPLES.zh-CN.md)。
+- **面试洞察（D26-D31，全部默认开启 -- 叠加式增强）**：证据分级（verified/provisional，D26）、sub_tasks 与 independent_intents 边界（D27）、五因子路由仲裁（D28）、扩展评估指标与线上反馈闭环（D29）、v0/v1/v2 方案演进方法论（D30）、10 字段结构化输出协议作为规范化到意图识别的交接契约（D31）。详见[技术原理](docs/TECHNICAL_PRINCIPLES.zh-CN.md)。
 
-## Installation
+## 安装
 
 ```bash
 pip install -e .
 ```
 
-## Configuration
+## 配置
 
-Copy `.env.example` to `.env` and fill in your API key:
+复制 `.env.example` 为 `.env` 并填写 API 密钥：
 
 ```bash
 cp .env.example .env
-# Edit .env to add your API_KEY
+# 编辑 .env 填入你的 API_KEY
 ```
 
-`.env` file contents:
+`.env` 文件内容：
 
 ```env
 API_KEY=sk-your-key-here
-FLASH_LLM_MODEL=deepseek-ai/DeepSeek-V4-Flash   # Layer 2 + normalization
-PRO_LLM_MODEL=deepseek-ai/DeepSeek-V4-Pro        # Layer 3 deep reasoning
+FLASH_LLM_MODEL=deepseek-ai/DeepSeek-V4-Flash   # Layer 2 + 规范化
+PRO_LLM_MODEL=deepseek-ai/DeepSeek-V4-Pro        # Layer 3 深度推理
 EMBEDDING_MODEL=Qwen/Qwen3-Embedding-0.6B
-RERANKER_MODEL=Qwen/Qwen3-Reranker-0.6B          # Optional: for retrieval
-BASE_URL=https://api.openai.com/v1  # Any OpenAI-compatible provider
+RERANKER_MODEL=Qwen/Qwen3-Reranker-0.6B          # 可选：用于检索
+BASE_URL=https://api.openai.com/v1  # 任意 OpenAI 兼容的 API 提供商
 
-# Optional: LLM client timeout and retry (for reasoning models with long think time)
-# LLM_TIMEOUT=120      # Request timeout in seconds (default: 120)
-# LLM_MAX_RETRIES=1    # Max retries on failure (default: 1, set 0 to disable)
+# 可选：LLM 客户端超时与重试（推理模型思考时间长时需要调整）
+# LLM_TIMEOUT=120      # 请求超时秒数（默认：120）
+# LLM_MAX_RETRIES=1    # 失败重试次数（默认：1，设 0 禁用）
 ```
 
-> Note: Without `API_KEY` configured, the service automatically falls back to MockLLM mode (for development/testing).
+> 注意：未配置 `API_KEY` 时，服务自动降级为 MockLLM 模式（用于开发测试）。
 
-## Start the Service Locally
+## 本地启动服务
 
-**Option 1: Direct run**
+**方式一：直接运行**
 
 ```bash
 python -m user_input_normalization.server
 ```
 
-Access the service at `http://localhost:8000`
+服务启动后访问 `http://localhost:8000`
 
-**Option 2: uvicorn with hot reload (development)**
+**方式二：uvicorn 热重载（开发模式）**
 
 ```bash
 uvicorn user_input_normalization.server:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-**Option 3: Custom port**
+**方式三：指定端口**
 
 ```bash
 PORT=9000 python -m user_input_normalization.server
 ```
 
-## Docker Deployment
+## Docker 启动
 
-**Option 1: docker-compose (recommended)**
+**方式一：docker-compose（推荐）**
 
 ```bash
 docker compose up -d
 ```
 
-Access the service at `http://localhost:8000`. View logs:
+服务启动后访问 `http://localhost:8000`，查看日志：
 
 ```bash
 docker compose logs -f
 ```
 
-Stop the service:
+停止服务：
 
 ```bash
 docker compose down
 ```
 
-**Option 2: docker build + run**
+**方式二：docker build + run**
 
 ```bash
 docker build -t agent-intent .
 docker run -d --name agent-intent -p 8000:8000 --env-file .env agent-intent
 ```
 
-## API Endpoints
+## API 接口
 
-| # | Endpoint | Method | Role | Description |
-|---|----------|--------|------|-------------|
-| 1 | `/` | GET | info | API info + version + endpoint list |
-| 2 | `/health` | GET | info | Health check + LLM backend label |
-| **3** | **`/agent/intent`** | **POST** | **main** | **Main entry: raw input → normalization (internal) → intent recognition → unified result** |
-| 4 | `/normalize` | POST | sub | Two-stage normalization only (debugging / single-stage) |
-| 5 | `/recognize` | POST | sub | Three-layer intent recognition only (expects pre-normalized text) |
-| 6 | `/intents` | GET | sub | List registered intent definitions |
-| 7 | `/docs` | GET | info | Swagger UI interactive docs |
-| 8 | `/redoc` | GET | info | ReDoc documentation |
+| # | 接口 | 方法 | 角色 | 说明 |
+|---|------|------|------|------|
+| 1 | `/` | GET | 信息 | API 信息 + 版本 + 接口列表 |
+| 2 | `/health` | GET | 信息 | 健康检查 + LLM 后端标识 |
+| **3** | **`/agent/intent`** | **POST** | **主接口** | **主入口：原始输入 → 规范化（内部）→ 意图识别 → 统一结果** |
+| 4 | `/agent/chat` | POST | 流式 | SSE 流式：逐层输出意图识别进展 + 流式生成 Agent 回复 |
+| 5 | `/normalize` | POST | 子接口 | 仅两阶段规范化（调试 / 单阶段使用） |
+| 6 | `/recognize` | POST | 子接口 | 仅三层意图识别（要求传入已规范化的文本） |
+| 7 | `/intents` | GET | 子接口 | 列出已注册意图定义 |
+| 8 | `/docs` | GET | 信息 | Swagger UI 交互式文档 |
+| 9 | `/redoc` | GET | 信息 | ReDoc 文档 |
+| 10 | `/demo` | GET | demo | Agent 对话 Demo（流式调用 /agent/chat，展示逐层进展与 Agent 回复） |
 
-> **Production callers should prefer `POST /agent/intent`.** Sub-endpoints exist for debugging, partial use, or when the caller already has normalized text. See [docs/API.md](docs/API.md) for full request/response schemas.
+> **生产调用方应优先使用 `POST /agent/intent`。** 子接口用于调试、局部使用，或调用方已有规范化文本时直接使用。完整请求/响应格式见 [docs/API.zh-CN.md](docs/API.zh-CN.md)。
 
-### Main endpoint examples (`POST /agent/intent`)
+## 在线 Demo（`/demo`）
 
-**Code-layer hit (keyword match, no LLM):**
+启动服务后浏览器访问 `http://localhost:8000/demo` 即可打开 Agent 对话 Demo（流式）：
+
+- 每条消息调用 `POST /agent/chat`（SSE 流式），同 session 跨轮累积槽位
+- **逐层流式进展**：顶部时间线实时点亮 规范化 → 代码层 → 轻量 LLM → 深度 LLM，命中/未命中一目了然
+- **流式 Agent 回复**：意图识别完成后，Agent 基于意图+槽位自然语言回复用户，逐 token 打字机式输出
+- 可展开「意图识别详情」查看意图、置信度、来源层级、槽位（verified/provisional 证据分级）、硬/软约束、原始 JSON
+- 左侧设置面板：后端 Base URL、会话 ID、`skip_normalization` / D17 / D21 / D22 开关
+- 顶部示例 chips 一键填充：`我要退款`、`帮我推荐一款3000元以内的手机`、`第二个适合生产吗？` 等
+
+![XIntent Agent 对话 Demo](docs/20260813211217.jpg)
+
+`POST /agent/chat` 的事件流：`stage`（normalizing / normalized / code-layer / lightweight-llm / deep-llm）→ `intent`（完整结构化结果）→ `reply_delta`（回复 token）→ `done`。
+
+### 主接口示例（`POST /agent/intent`）
+
+**代码层命中（关键字匹配，无 LLM）：**
 
 ```bash
 curl -X POST http://localhost:8000/agent/intent \
@@ -158,7 +177,7 @@ curl -X POST http://localhost:8000/agent/intent \
   }'
 ```
 
-**L2 LLM with slot filling:**
+**L2 LLM 带槽位填充：**
 
 ```bash
 curl -X POST http://localhost:8000/agent/intent \
@@ -170,36 +189,36 @@ curl -X POST http://localhost:8000/agent/intent \
   }'
 ```
 
-**Cross-turn slot accumulation (same session_id, next turn):**
+**跨轮槽位累积（相同 session_id，下一轮）：**
 
 ```bash
-# Turn 1: establish context
+# 第 1 轮：建立上下文
 curl -X POST http://localhost:8000/agent/intent \
   -H "Content-Type: application/json" \
   -d '{"raw_input": "帮我推荐一款3000元以内的手机", "session_id": "sess-1", "turn": 1}'
 
-# Turn 2: update budget (slot accumulates)
+# 第 2 轮：更新预算（槽位累积）
 curl -X POST http://localhost:8000/agent/intent \
   -H "Content-Type: application/json" \
   -d '{"raw_input": "预算可以到4000", "session_id": "sess-1", "turn": 2}'
 ```
 
-**With UI event (page guidance) or observation (deep normalization):**
+**带 UI 事件（页面引导）或 observation（深度规范化）：**
 
 ```bash
-# UI event for code layer page guidance
+# UI 事件用于代码层页面引导
 curl -X POST http://localhost:8000/agent/intent \
   -H "Content-Type: application/json" \
   -d '{"raw_input": "继续", "session_id": "s3", "turn": 1, "event": "click:next"}'
 
-# Observation triggers deep normalization
+# observation 触发深度规范化
 curl -X POST http://localhost:8000/agent/intent \
   -H "Content-Type: application/json" \
   -d '{"raw_input": "帮我推荐更有性价比的牛仔裤", "session_id": "s4", "turn": 1,
        "observation": {"current_price": 200, "available_prices": [100, 150, 200, 300]}}'
 ```
 
-**Skip normalization (input already normalized):**
+**跳过规范化（输入已规范化）：**
 
 ```bash
 curl -X POST http://localhost:8000/agent/intent \
@@ -207,9 +226,9 @@ curl -X POST http://localhost:8000/agent/intent \
   -d '{"raw_input": "我要退款", "session_id": "s5", "turn": 1, "skip_normalization": true}'
 ```
 
-### Sub-endpoint examples
+### 子接口示例
 
-**Normalization only (`POST /normalize`):**
+**仅规范化（`POST /normalize`）：**
 
 ```bash
 curl -X POST http://localhost:8000/normalize \
@@ -222,7 +241,7 @@ curl -X POST http://localhost:8000/normalize \
   }'
 ```
 
-**Intent recognition only (`POST /recognize`, expects normalized text):**
+**仅意图识别（`POST /recognize`，要求传入已规范化文本）：**
 
 ```bash
 curl -X POST http://localhost:8000/recognize \
@@ -234,65 +253,65 @@ curl -X POST http://localhost:8000/recognize \
   }'
 ```
 
-**List registered intents:**
+**列出已注册意图：**
 
 ```bash
 curl http://localhost:8000/intents
 ```
 
-## Run Tests
+## 运行测试
 
 ```bash
 pytest
 ```
 
-650 tests across 23 test files, all passing in ~0.7s. Tests use `MockLLMClient` (no real API calls).
+共 650 个测试，覆盖 23 个测试文件，全部通过约 0.7 秒。测试使用 `MockLLMClient`（无真实 API 调用）。
 
-## Documentation
+## 文档
 
-- [HTTP API Reference](docs/API.md) - REST API endpoints, request/response schemas, code examples
-- [Technical Principles](docs/TECHNICAL_PRINCIPLES.md) - Design rationale, linguistic foundations, three-layer waterfall architecture
-- [AGENTS.md](AGENTS.md) - AI agent guidance for working with this codebase
+- [HTTP API 接口文档](docs/API.zh-CN.md) - REST API 接口、请求/响应格式、代码调用示例
+- [技术原理文档](docs/TECHNICAL_PRINCIPLES.zh-CN.md) - 设计思想、语言学基础、三层瀑布式架构
+- [AGENTS.md](AGENTS.md) - AI Agent 协作指南
 
-## Project Structure
+## 项目结构
 
 ```
 .
 ├── src/
-│   ├── user_input_normalization/     # Module 1: input normalization
-│   │   ├── server.py                  # FastAPI server (single entry point for both modules)
-│   │   ├── pipeline.py                # NormalizationPipeline orchestrator
-│   │   ├── models.py                  # Data models & enums
-│   │   ├── config.py                  # Configuration
-│   │   ├── storage/                   # Storage layer (abstract + memory)
-│   │   ├── llm/                       # LLM clients (Mock + OpenAI-compatible)
-│   │   ├── classification/            # Input classification (6 categories)
-│   │   ├── pre_normalization/         # Pre-normalization (core)
-│   │   ├── clarification/             # Clarification mechanism
-│   │   ├── deep_normalization/        # Deep normalization
-│   │   ├── quantification/            # Adjective quantification
-│   │   ├── context/                   # Context integration
-│   │   ├── vocabulary/                # Vocabulary table
-│   │   └── attribute_resolution/      # Attribute-based anaphora resolution
-│   └── intent_recognition/            # Module 2: three-layer intent recognition
-│       ├── pipeline.py                # IntentRecognitionPipeline orchestrator
+│   ├── user_input_normalization/     # 模块一：输入规范化
+│   │   ├── server.py                  # FastAPI 服务（两个模块的统一入口）
+│   │   ├── pipeline.py                # NormalizationPipeline 编排器
+│   │   ├── models.py                  # 数据模型与枚举
+│   │   ├── config.py                  # 配置中心
+│   │   ├── storage/                   # 存储层（抽象接口 + 内存实现）
+│   │   ├── llm/                       # LLM 客户端（Mock + OpenAI 兼容）
+│   │   ├── classification/            # 输入问题分类（六大类）
+│   │   ├── pre_normalization/         # 初步规范化（核心模块）
+│   │   ├── clarification/             # 澄清机制
+│   │   ├── deep_normalization/        # 深度规范化
+│   │   ├── quantification/            # 形容词量化
+│   │   ├── context/                   # 上下文整合
+│   │   ├── vocabulary/                # 词汇表
+│   │   └── attribute_resolution/      # 属性检索指代消解
+│   └── intent_recognition/            # 模块二：三层意图识别
+│       ├── pipeline.py                # IntentRecognitionPipeline 编排器
 │       ├── models.py                  # IntentDefinition, SlotDefinition, Constraint
 │       ├── config.py                  # IntentRecognitionConfig
-│       ├── intent_registry.py         # IntentRegistry (hierarchical)
+│       ├── intent_registry.py         # IntentRegistry（支持层次化）
 │       ├── storage/                   # SlotStateStore, IntentHistoryStore, EvaluationStore
-│       ├── code_layer/                # Layer 1: page guidance + keyword + rule engine
-│       ├── lightweight_llm/           # Layer 2: Flash LLM + confidence router + multi-signal
-│       ├── deep_llm/                  # Layer 3: deep reasoning LLM
-│       ├── slot_filling/              # Slot extraction + constraints + cross-turn merger
-│       ├── rejection_clarification/   # Rejection + clarification dual exits
-│       └── evaluation/                # Metrics + test set + runner
-├── tests/                             # 650 tests across 23 files
-├── docs/                              # API docs + technical principles (bilingual)
-├── AGENTS.md                          # AI agent guidance
-├── Dockerfile                         # Docker build
-├── docker-compose.yml                 # Docker compose
-├── requirements.txt                   # Python dependencies
-├── pyproject.toml                     # Project config
-├── .env.example                       # Environment template
-└── .gitignore                         # Git ignore rules
+│       ├── code_layer/                # Layer 1：页面引导 + 关键字 + 规则引擎
+│       ├── lightweight_llm/           # Layer 2：Flash LLM + 置信度路由 + 多信号融合
+│       ├── deep_llm/                  # Layer 3：深度推理 LLM
+│       ├── slot_filling/              # 槽位抽取 + 约束 + 跨轮合并
+│       ├── rejection_clarification/   # 拒识 + 澄清双出口
+│       └── evaluation/                # 指标 + 测试集 + 运行器
+├── tests/                             # 650 个测试，23 个文件
+├── docs/                              # API 文档 + 技术原理（中英双语）
+├── AGENTS.md                          # AI Agent 协作指南
+├── Dockerfile                         # Docker 镜像构建
+├── docker-compose.yml                 # Docker Compose 编排
+├── requirements.txt                   # Python 依赖清单
+├── pyproject.toml                     # 项目配置
+├── .env.example                       # 环境变量模板
+└── .gitignore                         # Git 忽略规则
 ```

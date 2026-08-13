@@ -9,13 +9,17 @@ Run with uvicorn:
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import os
+import threading
 import traceback
-from typing import Any
+from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
@@ -148,8 +152,16 @@ def get_pipeline() -> NormalizationPipeline:
 
 
 @app.get("/", tags=["info"])
-async def root():
-    """API information."""
+async def root(request: Request):
+    """API information, or the interactive demo for browser visitors.
+
+    Browser requests (Accept: text/html) are served the demo page directly so
+    opening ``http://localhost:8000`` in a browser shows the chat UI. API
+    clients (curl, etc.) still receive the JSON endpoint listing.
+    """
+    accept = request.headers.get("accept", "")
+    if "text/html" in accept and _DEMO_HTML_PATH.is_file():
+        return HTMLResponse(_DEMO_HTML_PATH.read_text(encoding="utf-8"))
     return {
         "name": "XIntent API",
         "version": APP_VERSION,
@@ -158,10 +170,12 @@ async def root():
         "main_endpoint": "POST /agent/intent",
         "endpoints": {
             "agent_intent": "POST /agent/intent (main - normalization + intent recognition)",
+            "agent_chat": "POST /agent/chat (streaming - intent stages + agent reply, SSE)",
             "normalize": "POST /normalize (sub - normalization only)",
             "recognize": "POST /recognize (sub - intent recognition only)",
             "intents": "GET /intents",
             "health": "GET /health",
+            "demo": "GET /demo (interactive chat demo)",
         },
     }
 
@@ -174,6 +188,21 @@ async def health():
         version=APP_VERSION,
         llm_backend=_get_llm_backend_label(),
     )
+
+
+_DEMO_HTML_PATH = Path(__file__).resolve().parent.parent.parent / "demo" / "index.html"
+
+
+@app.get("/demo", tags=["demo"], response_class=HTMLResponse)
+async def demo():
+    """Interactive chat demo that calls POST /agent/intent.
+
+    Served same-origin so no CORS configuration is needed. The demo page
+    allows overriding the backend Base URL for standalone hosting.
+    """
+    if not _DEMO_HTML_PATH.is_file():
+        raise HTTPException(status_code=404, detail=f"demo file not found: {_DEMO_HTML_PATH}")
+    return HTMLResponse(_DEMO_HTML_PATH.read_text(encoding="utf-8"))
 
 
 @app.post("/normalize", response_model=NormalizeResponse, tags=["normalization"])
@@ -745,25 +774,7 @@ async def agent_intent(request: AgentIntentRequest):
                 status_code=500, detail=f"Normalization failed: {e}"
             ) from e
 
-        normalization_detail = AgentIntentNormalizationDetail(
-            normalized_input=norm_result.result.normalized_input,
-            pronoun_resolutions=[pr.model_dump() for pr in norm_result.result.pronoun_resolutions],
-            quantifiable_adjectives=[a.model_dump() for a in norm_result.result.quantifiable_adjectives],
-            term_mappings=[t.model_dump() for t in norm_result.result.term_mappings],
-            completions=[c.model_dump() for c in norm_result.result.completions],
-            classification_tags=[t.value for t in norm_result.result.classification_tags],
-            stage_reached=norm_result.stage_reached,
-            paused_for_clarification=norm_result.paused_for_clarification,
-            clarification=norm_result.clarification.model_dump() if norm_result.clarification else None,
-            # D31: surface the normalized query string handed off to
-            # intent recognition. verified/provisional evidence lists are
-            # populated by the intent pipeline post-processing; they are
-            # empty at the normalization stage and filled later when the
-            # intent result is built.
-            normalized_query=norm_result.result.normalized_input or raw_input,
-            verified_evidence=[],
-            provisional_evidence=[],
-        )
+        normalization_detail = _build_normalization_detail(norm_result, raw_input)
         # Use normalized text (fall back to raw if normalization returned empty)
         normalized_text = norm_result.result.normalized_input or raw_input
 
@@ -827,6 +838,55 @@ async def agent_intent(request: AgentIntentRequest):
         # Always restore config so overrides do not leak across requests.
         _restore_extension_config(intent_pipe, cfg_snapshot)
 
+    return _build_intent_response(
+        intent_result,
+        normalization_detail=normalization_detail,
+        raw_input=raw_input,
+        normalized_text=normalized_text,
+        pipeline_path=pipeline_path,
+        skipped_normalization=skipped_normalization,
+        paused_at_normalization=paused_at_normalization,
+    )
+
+
+def _build_normalization_detail(norm_result: PipelineResult, raw_input: str) -> AgentIntentNormalizationDetail:
+    """Build the normalization detail block from a PipelineResult.
+
+    Shared by ``POST /agent/intent`` and ``POST /agent/chat``. The
+    verified/provisional evidence lists are left empty here; they are
+    populated later by the intent pipeline post-processing.
+    """
+    return AgentIntentNormalizationDetail(
+        normalized_input=norm_result.result.normalized_input,
+        pronoun_resolutions=[pr.model_dump() for pr in norm_result.result.pronoun_resolutions],
+        quantifiable_adjectives=[a.model_dump() for a in norm_result.result.quantifiable_adjectives],
+        term_mappings=[t.model_dump() for t in norm_result.result.term_mappings],
+        completions=[c.model_dump() for c in norm_result.result.completions],
+        classification_tags=[t.value for t in norm_result.result.classification_tags],
+        stage_reached=norm_result.stage_reached,
+        paused_for_clarification=norm_result.paused_for_clarification,
+        clarification=norm_result.clarification.model_dump() if norm_result.clarification else None,
+        normalized_query=norm_result.result.normalized_input or raw_input,
+        verified_evidence=[],
+        provisional_evidence=[],
+    )
+
+
+def _build_intent_response(
+    intent_result,
+    *,
+    normalization_detail: AgentIntentNormalizationDetail | None,
+    raw_input: str,
+    normalized_text: str,
+    pipeline_path: list[str],
+    skipped_normalization: bool,
+    paused_at_normalization: bool,
+) -> AgentIntentResponse:
+    """Assemble the unified AgentIntentResponse from an intent recognition result.
+
+    Shared by ``POST /agent/intent`` and the streaming ``POST /agent/chat``
+    endpoint so both expose the identical structured contract.
+    """
     return AgentIntentResponse(
         intent=intent_result.intent,
         confidence=intent_result.confidence,
@@ -863,6 +923,285 @@ async def agent_intent(request: AgentIntentRequest):
 
 
 # ---------------------------------------------------------------------------
+# Streaming agent chat endpoint (SSE): intent recognition + agent reply
+# ---------------------------------------------------------------------------
+
+_reply_llm_client: LLMClient | None = None
+
+
+def _get_reply_llm_client() -> LLMClient:
+    """Get or create the cached LLM client used for agent reply generation.
+
+    Uses the flash tier (fast, good enough for a conversational reply).
+    Falls back to MockLLMClient when no API_KEY is configured so the
+    streaming endpoint still works in dev/test mode.
+    """
+    global _reply_llm_client
+    if _reply_llm_client is not None:
+        return _reply_llm_client
+    api_key = os.getenv("API_KEY", "")
+    if api_key:
+        _reply_llm_client = OpenAICompatibleClient()
+    else:
+        _reply_llm_client = MockLLMClient()
+    return _reply_llm_client
+
+
+_REPLY_SYSTEM_TEMPLATE = """你是 XIntent 演示 Agent。你刚刚完成了意图识别，请根据识别结果用中文自然地回应用户。
+
+【识别结果】
+- 意图：{intent}
+- 置信度：{confidence}
+- 来源层级：{source}
+- 槽位：{slots}
+- 缺失槽位：{missing_slots}
+- 硬约束：{hard_constraints}
+- 软约束：{soft_constraints}
+- 规范化后输入：{normalized_input}
+- 是否需要澄清：{need_clarification}
+- 澄清问题：{clarification_question}
+- 拒识原因：{rejection_reason}
+
+【回应要求】
+- 若需要澄清，直接向用户提出澄清问题。
+- 若意图被拒识，礼貌告知暂不支持并给出引导建议。
+- 否则，基于意图和槽位给出简短、友好、有用的回应（2-4 句），可适当模拟业务回复（如推荐摘要、查询结果提示等）。
+- 只输出给用户的回复本身，不要解释你在做什么，不要复述识别结果。"""
+
+
+def _build_reply_prompts(resp_data: dict, raw_input: str) -> tuple[str, str]:
+    """Build (system_prompt, user_prompt) for reply generation from the intent response."""
+    system = _REPLY_SYSTEM_TEMPLATE.format(
+        intent=resp_data.get("intent"),
+        confidence=resp_data.get("confidence"),
+        source=resp_data.get("source"),
+        slots=json.dumps(resp_data.get("slots", {}), ensure_ascii=False),
+        missing_slots=resp_data.get("missing_slots", []),
+        hard_constraints=json.dumps(resp_data.get("hard_constraints", []), ensure_ascii=False),
+        soft_constraints=json.dumps(resp_data.get("soft_constraints", []), ensure_ascii=False),
+        normalized_input=resp_data.get("normalized_input", ""),
+        need_clarification=resp_data.get("need_clarification"),
+        clarification_question=resp_data.get("clarification_question"),
+        rejection_reason=resp_data.get("rejection_reason"),
+    )
+    user = f"用户原始输入：{raw_input}"
+    return system, user
+
+
+@app.post("/agent/chat", tags=["agent-intent"])
+async def agent_chat(request: AgentIntentRequest):
+    """Streaming agent endpoint: intent recognition stages + natural-language reply.
+
+    Emits Server-Sent Events (``text/event-stream``). Each event is a JSON
+    object on a ``data:`` line:
+
+    - ``{"type":"stage","stage":"normalizing"}`` — normalization started
+    - ``{"type":"stage","stage":"normalized",...}`` — normalization done (with detail)
+    - ``{"type":"stage","stage":"code-layer"|"lightweight-llm"|"deep-llm",...}`` — per-layer progress
+    - ``{"type":"intent","data":{...}}`` — full AgentIntentResponse (same schema as /agent/intent)
+    - ``{"type":"reply_delta","delta":"..."}`` — a token of the agent's reply
+    - ``{"type":"done","reply":"..."}`` — terminal, full reply text
+    - ``{"type":"error","message":"..."}`` — failure
+
+    The pipeline runs in a worker thread so the event loop stays responsive;
+    stage events are pushed from the thread into an asyncio queue.
+    """
+    norm_pipe = get_pipeline()
+    intent_pipe, _ = get_intent_pipeline()
+    reply_llm = _get_reply_llm_client()
+    raw_input = request.raw_input
+
+    async def event_generator():
+        queue: asyncio.Queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def put(item):
+            loop.call_soon_threadsafe(_safe_put, queue, item)
+
+        def worker():
+            import time as _time
+            t0 = _time.perf_counter()
+
+            def total_ms() -> int:
+                return round((_time.perf_counter() - t0) * 1000)
+
+            try:
+                pipeline_path: list[str] = []
+                normalization_detail: AgentIntentNormalizationDetail | None = None
+                normalized_text = raw_input
+                paused = False
+                skipped = request.skip_normalization
+                resp_data: dict | None = None
+
+                # Stage 1: normalization
+                if not skipped:
+                    put({"type": "stage", "stage": "normalizing", "total_ms": total_ms()})
+                    pipeline_path.append("normalization")
+                    norm_t0 = _time.perf_counter()
+                    try:
+                        norm_result = norm_pipe.process(
+                            raw_input=raw_input,
+                            session_id=request.session_id,
+                            user_id=request.user_id,
+                            turn=request.turn,
+                            observation=request.observation,
+                        )
+                    except Exception as e:
+                        put({"type": "error", "message": f"Normalization failed: {e}"})
+                        return
+                    norm_ms = round((_time.perf_counter() - norm_t0) * 1000)
+                    normalization_detail = _build_normalization_detail(norm_result, raw_input)
+                    normalized_text = norm_result.result.normalized_input or raw_input
+                    put({
+                        "type": "stage",
+                        "stage": "normalized",
+                        "normalized_input": normalized_text,
+                        "classification_tags": [t.value for t in norm_result.result.classification_tags],
+                        "stage_reached": norm_result.stage_reached,
+                        "paused": norm_result.paused_for_clarification,
+                        "elapsed_ms": norm_ms,
+                        "total_ms": total_ms(),
+                    })
+                    if norm_result.paused_for_clarification:
+                        paused = True
+                        clar_question = norm_result.clarification.question if norm_result.clarification else None
+                        # Build a minimal intent response reflecting the pause.
+                        resp = AgentIntentResponse(
+                            intent=None,
+                            confidence=0.0,
+                            source="",
+                            need_clarification=True,
+                            clarification_question=clar_question,
+                            normalized_query=normalized_text,
+                            normalization=normalization_detail,
+                            raw_input=raw_input,
+                            normalized_input=normalized_text,
+                            pipeline_path=pipeline_path,
+                            skipped_normalization=skipped,
+                            paused_at_normalization=True,
+                        )
+                        resp_data = resp.model_dump()
+                        put({"type": "intent", "data": resp_data})
+
+                # Stage 2: intent recognition
+                if not paused:
+                    pipeline_path.append("intent-recognition")
+                    cfg_snapshot = _apply_extension_overrides(
+                        intent_pipe,
+                        request.enable_retrieval,
+                        request.enable_vector_fallback,
+                        request.reuse_previous_intent,
+                    )
+
+                    def on_stage(evt: dict):
+                        dur = round((_time.perf_counter() - layer_t0[0]) * 1000)
+                        layer_t0[0] = _time.perf_counter()
+                        payload = {
+                            "type": "stage",
+                            "stage": evt.get("layer"),
+                            "elapsed_ms": dur,
+                            "total_ms": total_ms(),
+                        }
+                        for k, v in evt.items():
+                            if k != "layer":
+                                payload[k] = v
+                        put(payload)
+
+                    layer_t0 = [_time.perf_counter()]
+                    recog_t0 = _time.perf_counter()
+                    try:
+                        intent_result = intent_pipe.recognize(
+                            text=normalized_text,
+                            session_id=request.session_id,
+                            user_id=request.user_id or "default",
+                            turn=request.turn,
+                            context=request.context,
+                            event=request.event,
+                            dialogue_history=request.dialogue_history,
+                            stage_callback=on_stage,
+                        )
+                    except Exception as e:
+                        logger.error("Intent recognition failed: %s\n%s", e, traceback.format_exc())
+                        put({"type": "error", "message": f"Intent recognition failed: {e}"})
+                        return
+                    finally:
+                        _restore_extension_config(intent_pipe, cfg_snapshot)
+                    recog_ms = round((_time.perf_counter() - recog_t0) * 1000)
+
+                    resp = _build_intent_response(
+                        intent_result,
+                        normalization_detail=normalization_detail,
+                        raw_input=raw_input,
+                        normalized_text=normalized_text,
+                        pipeline_path=pipeline_path,
+                        skipped_normalization=skipped,
+                        paused_at_normalization=paused,
+                    )
+                    resp_data = resp.model_dump()
+                    put({"type": "intent", "data": resp_data, "recog_ms": recog_ms, "total_ms": total_ms()})
+
+                # Stage 3: generate the agent reply (streamed)
+                if resp_data is None:
+                    put({"type": "done", "reply": "", "total_ms": total_ms()})
+                    return
+
+                # When paused at normalization, the clarification question IS the reply.
+                if paused and resp_data.get("clarification_question"):
+                    clar = resp_data["clarification_question"]
+                    put({"type": "reply_delta", "delta": clar})
+                    put({"type": "done", "reply": clar, "total_ms": total_ms()})
+                    return
+
+                system_prompt, user_prompt = _build_reply_prompts(resp_data, raw_input)
+                full_reply: list[str] = []
+                reply_t0 = _time.perf_counter()
+                ttfr_ms: int | None = None
+                try:
+                    for token in reply_llm.chat_stream(system_prompt, user_prompt, max_tokens=512):
+                        if ttfr_ms is None:
+                            ttfr_ms = round((_time.perf_counter() - reply_t0) * 1000)
+                            put({"type": "reply_start", "ttfr_ms": ttfr_ms, "total_ms": total_ms()})
+                        full_reply.append(token)
+                        put({"type": "reply_delta", "delta": token})
+                except Exception as e:
+                    logger.error("Reply generation failed: %s", e)
+                    put({"type": "error", "message": f"Reply generation failed: {e}"})
+                    return
+                reply_ms = round((_time.perf_counter() - reply_t0) * 1000)
+                put({
+                    "type": "done",
+                    "reply": "".join(full_reply),
+                    "reply_ms": reply_ms,
+                    "ttfr_ms": ttfr_ms,
+                    "total_ms": total_ms(),
+                })
+            except Exception as e:
+                logger.error("agent_chat worker failed: %s\n%s", e, traceback.format_exc())
+                put({"type": "error", "message": str(e)})
+            finally:
+                put(None)
+
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+def _safe_put(queue: asyncio.Queue, item) -> None:
+    """put_nowait that silently drops on a full queue (should not happen in practice)."""
+    try:
+        queue.put_nowait(item)
+    except asyncio.QueueFull:
+        pass
+
+
+# ---------------------------------------------------------------------------
 # Main entry point
 # ---------------------------------------------------------------------------
 
@@ -870,7 +1209,12 @@ def main():
     """Run the server with uvicorn."""
     import uvicorn
 
-    host = os.getenv("HOST", "0.0.0.0")
+    # Default to "::" for IPv6 dual-stack: on macOS/Linux IPV6_V6ONLY defaults
+    # to 0, so binding "::" accepts both ::1 and 127.0.0.1. This fixes Chrome's
+    # `net::ERR_ABORTED` on `localhost` fetch (Chrome tries ::1 first; an
+    # IPv4-only 0.0.0.0 bind leaves ::1 without a listener). Override with
+    # HOST=0.0.0.0 if dual-stack is undesirable.
+    host = os.getenv("HOST", "::")
     port = int(os.getenv("PORT", "8000"))
     reload = os.getenv("RELOAD", "false").lower() == "true"
 

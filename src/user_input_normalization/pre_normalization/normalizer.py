@@ -23,6 +23,7 @@ from ..context import ContextIntegrator
 from ..llm.base import LLMClient
 from ..models import (
     CompletionField,
+    CompletenessCheck,
     CompletenessStatus,
     FactType,
     FewShotExample,
@@ -125,6 +126,20 @@ class PreNormalizer:
         """
         # 1. Classify
         tags = self._classifier.classify(raw_input)
+
+        # Fast path: skip LLM when no problems detected and config allows it
+        if not tags and self._config.pipeline.skip_llm_for_clean_input:
+            return NormalizationResult(
+                normalized_input=raw_input,
+                classification_tags=[],
+                completeness=CompletenessCheck(
+                    spo_complete=True,
+                    pronouns_resolved=True,
+                    adjectives_quantified=True,
+                    result=CompletenessStatus.COMPLETE,
+                ),
+                raw_input=raw_input,
+            )
 
         # 2. Assemble context (task 3.1)
         context_bundle = None
