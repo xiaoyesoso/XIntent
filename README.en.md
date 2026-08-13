@@ -12,16 +12,7 @@ Solving two problems in Agent pipelines:
 
 ![XIntent Agent Chat Demo](docs/20260813211217.jpg)
 
-```
-                                 POST /agent/intent (main endpoint)
-                                         │
-                                         ▼
-User Input ──► [Normalization] ──► [Intent Recognition] ──► { intent, slots, constraints }
-                (internal)          (3-layer waterfall)         unified response
-                                         │
-                                         ▼
-                                Prompt/Spec -> ReAct/TAO Loop -> Output
-```
+![XIntent Overall Architecture](docs/arch_overview.png)
 
 ## Architecture
 
@@ -40,6 +31,8 @@ A `skip_normalization` flag allows callers to bypass normalization when the inpu
 - **pre-normalization** (before intent recognition): pronoun resolution, ellipsis completion, sentence correction, term standardization, structured output, completeness check
 - **deep-normalization** (inside ReAct loop): adjective quantification, external fact resolution, observation-based re-resolution
 
+![Two-stage normalization pipeline](docs/arch_two_stage.png)
+
 ### Module 2: Intent Recognition (three-layer waterfall)
 
 - **Layer 1 - Code Layer**: page guidance + keyword/regex + rule engine. Zero LLM calls, < 10ms. Returns first match or escalates.
@@ -48,7 +41,11 @@ A `skip_normalization` flag allows callers to bypass normalization when the inpu
 - **Slot Filling**: parameter extraction, hard/soft constraint separation, cross-turn accumulation with latest-wins and conflict detection.
 - **Rejection / Clarification**: unsupported intent → rejection with reason; unclear intent → clarification question; next-turn implicit failure signal detection.
 - **Accuracy Improvements (D17-D24, all optional, default OFF)**: retrieval-based candidate narrowing (D17), dynamic few-shot injection (D18), intent orthogonality check (D19), true multi-intent decomposition (D20), vector matching fallback (D21), intent reuse with rollback (D22), multi-recognizer arbiter (D23), fine-tuning integration point (D24). See [Technical Principles](docs/TECHNICAL_PRINCIPLES.md) for details.
-- **Interview Insights (D26-D31, all default ON - additive)**: evidence grading with verified/provisional levels (D26), sub_tasks vs independent_intents boundary (D27), five-factor routing arbitration (D28), extended evaluation metrics with online feedback loop (D29), v0/v1/v2 solution evolution methodology (D30), 10-field structured output protocol as normalization-to-recognition handoff contract (D31). See [Technical Principles](docs/TECHNICAL_PRINCIPLES.md) for details.
+- **Deep Iterations (D26-D31, all default ON - additive)**: evidence grading with verified/provisional levels (D26), sub_tasks vs independent_intents boundary (D27), five-factor routing arbitration (D28), extended evaluation metrics with online feedback loop (D29), v0/v1/v2 solution evolution methodology (D30), 10-field structured output protocol as normalization-to-recognition handoff contract (D31). See [Technical Principles](docs/TECHNICAL_PRINCIPLES.md) for details.
+
+![Three-layer waterfall architecture](docs/arch_waterfall.png)
+
+![Confidence routing and five-factor arbitration](docs/arch_confidence_routing.png)
 
 ## Installation
 
